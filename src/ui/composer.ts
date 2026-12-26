@@ -74,6 +74,7 @@ export class Composer extends Component {
     this.input.addEventListener('input', (event) => {
       this.resize();
       this.host.onDraft({ text: this.input.value });
+      this.update();                    // while a thread is loading, no change of its draft does this
       const at = this.input.selectionStart - 1;
       if ((event as InputEvent).inputType === 'insertText' && (event as InputEvent).data === '/'
         && this.input.value[at] === '/' && !/\S/.test(this.input.value[at - 1] ?? '')) this.openSkills(at);

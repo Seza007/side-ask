@@ -20,7 +20,7 @@ export const SLIDE_RULES = `HOW TO WRITE A SLIDE
 - These classes exist. Use them instead of inline styles:
   section: cover, statement (one large sentence), invert (accent-coloured background).
   layout: cols, cols-3, cols-4 (columns; add wide-left or wide-right to cols), stack, row, middle (takes the free height and centres), fill (empty div that takes the free height).
-  blocks: card, formula (an important formula, large), note (a remark), source (footer line).
+  blocks: card, formula (an important formula, large; a long one needs the whole width, so put it above the cols and not in them), note (a remark), source (footer line).
   text: kicker, lead, muted, small, big (a huge number), accent, second.
 - Every slide needs a layout that fits its content: compare in cols, put the key formula in a formula block with its parts explained below, turn lists of facts into cards or a table, use a statement slide for the one thing to remember. Do not make every slide a title with bullets.
 - Text sizes come from the classes. Never write text smaller than 24px. Never put text into an svg: label a drawing with p elements next to it.
@@ -191,9 +191,22 @@ function drawMath(html: string): string {
   // `split` also returns the name of the tag of every part that was found.
   let line = '';
   for (let n = 0; n < spans.length; n += 3) {
-    line += replaceMath(spans[n] ?? '', (latex) => (/<\/?[a-z][^<>]*>/i.test(latex) ? keep() : `<span data-words="math">${escapeHtml(toUnicodeMath(unescapeHtml(latex)))}</span>`)) + (spans[n + 1] ?? '');
+    line += replaceMath(spans[n] ?? '', (latex) => (/<\/?[a-z][^<>]*>/i.test(latex) ? keep() : apart(unescapeHtml(latex)).map((part) => `<span data-words="math">${escapeHtml(toUnicodeMath(part))}</span>`).join(' '))) + (spans[n + 1] ?? '');
   }
   return line + notes.map((note) => replaceMath(note, (latex) => escapeHtml(toPlainMath(unescapeHtml(latex))))).join('');
+}
+/** The parts between wide spaces, such as a formula and what its letters stand for. A slide can break the line only between them. */
+export function apart(latex: string): string[] {
+  const parts = [''];
+  let depth = 0;
+  for (const [token] of latex.matchAll(/\\(?:[a-zA-Z]+|[\s\S])|[\s\S]/g)) {
+    if (token === '{' || token === '\\left' || token === '\\begin') depth++;
+    else if (token === '}' || token === '\\right' || token === '\\end') depth--;
+    if (depth === 0 && (token === '\\quad' || token === '\\qquad')) parts.push('');
+    else parts[parts.length - 1] += token;
+  }
+  const filled = parts.map((part) => part.trim()).filter(Boolean);
+  return filled.length > 0 ? filled : [latex];
 }
 function keep(): never {
   throw new Error('Not a formula');

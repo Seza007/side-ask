@@ -5,8 +5,10 @@ import { anthropicContent } from '../images';
 import {
   HttpClientError,
   classifyHttpError,
+  classifyJsonError,
   classifyNodeNetworkError,
   collectSecrets,
+  extractJsonErrorMessage,
   httpRequest,
   httpStream,
   resolveApiKey,
@@ -81,13 +83,12 @@ export const anthropicProvider: C.SubscriptionProvider = {
 
       const eventType = sse.event || (typeof obj.type === 'string' ? obj.type : undefined);
 
-      if (eventType === 'error') {
-        const errObj = obj.error && typeof obj.error === 'object' ? (obj.error as { message?: unknown }) : undefined;
-        const msg = typeof errObj?.message === 'string' ? errObj.message : JSON.stringify(obj);
+      const extractedErr = extractJsonErrorMessage(obj);
+      if (eventType === 'error' || extractedErr !== null) {
         return [
           {
             type: 'error',
-            error: classifyError('anthropic-http', { code: null, signal: null, stderr: msg }, msg),
+            error: classifyJsonError('anthropic-http', extractedErr ?? JSON.stringify(obj), secrets),
           },
         ];
       }

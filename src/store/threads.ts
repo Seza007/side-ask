@@ -2,8 +2,12 @@ import { createHash } from 'node:crypto';
 import type { DataAdapter } from 'obsidian';
 import type * as C from '../contracts';
 import { isAttachmentLike, storedName } from '../core/attachments';
+import { moveLinks, renaming } from '../core/moves';
+import type { Move } from '../core/moves';
 
 const DEBOUNCE_MS = 500;
+/** A folder that is renamed comes as one rename for each of its notes. */
+const RELINK_MS = 1000;
 const GITIGNORE_CONTENT = '*\n';
 
 interface DocThreadsFile {
@@ -159,6 +163,10 @@ export class ThreadStore {
   private readonly activeFlushes = new Set<Promise<void>>();
   /** Renames that are not done yet. Until then a thread is at neither path for sure, so everybody else waits. */
   private moving: Promise<void> | null = null;
+  /** Renames that the threads of other notes do not follow on the disk yet. Whoever reads them sees the new paths. */
+  private readonly renames: Array<{ from: string; move: Move }> = [];
+  private relinkTimer: ReturnType<typeof setTimeout> | null = null;
+  private relinking: Promise<void> = Promise.resolve();
 
   constructor(adapter: DataAdapter, baseDir: string) {
     this.adapter = adapter;
@@ -261,22 +269,13 @@ export class ThreadStore {
     });
   }
 
+  /** Rejects if the file cannot be read now. That says nothing about what is in it, so it stays where it is. */
   private async readDocThreads(docPath: string, quarantineOnCorrupt: boolean): Promise<C.Thread[]> {
     const filePath = this.docFilePath(docPath);
     const exists = await this.runAdapterOp(() => this.adapter.exists(filePath));
     if (!exists) return [];
 
-    let raw: string;
-    try {
-      raw = await this.runAdapterOp(() => this.adapter.read(filePath));
-    } catch (err) {
-      if (quarantineOnCorrupt) {
-        await this.quarantineCorrupt(filePath);
-        return [];
-      }
-      throw err;
-    }
-
+    const raw = await this.runAdapterOp(() => this.adapter.read(filePath));
     const parsed = parseDocFile(raw);
     if (!parsed) {
       if (quarantineOnCorrupt) {
@@ -284,26 +283,38 @@ export class ThreadStore {
       }
       return [];
     }
+    for (const { move } of this.renames) for (const thread of parsed.threads) moveLinks(thread, move);
     return parsed.threads;
   }
 
-  private async scanDocFilesForIndex(): Promise<ThreadIndexFile> {
-    const docs: Record<string, C.ThreadSummary[]> = {};
+  private async listDocFiles(): Promise<string[]> {
     const dirExists = await this.runAdapterOp(() => this.adapter.exists(this.baseDir));
-    if (!dirExists) return { version: 1, docs };
+    if (!dirExists) return [];
 
     const listed = await this.runAdapterOp(() => this.adapter.list(this.baseDir));
-    for (const entry of listed.files) {
+    return listed.files.flatMap((entry) => {
       const name = baseName(entry);
       if (name === 'index.json' || !name.endsWith('.json') || name.includes('.corrupt-')) {
-        continue;
+        return [];
       }
-      const fullPath = entry.includes('/') ? entry : joinPath(this.baseDir, name);
+      return [entry.includes('/') ? entry : joinPath(this.baseDir, name)];
+    });
+  }
+
+  /** `isWhole` is false if a file could not be read. Such an index must not be kept, or those threads stay hidden. */
+  private async scanDocFilesForIndex(): Promise<{ index: ThreadIndexFile; isWhole: boolean }> {
+    const docs: Record<string, C.ThreadSummary[]> = {};
+    let isWhole = true;
+    for (const fullPath of await this.listDocFiles()) {
       let raw: string;
       try {
         raw = await this.runAdapterOp(() => this.adapter.read(fullPath));
-      } catch {
-        await this.quarantineCorrupt(fullPath);
+      } catch (err) {
+        // A file that is gone by now is missing for good reason.
+        if (await this.runAdapterOp(() => this.adapter.exists(fullPath))) {
+          console.error('Side-Ask: could not read a file with side questions', err);
+          isWhole = false;
+        }
         continue;
       }
       const parsed = parseDocFile(raw);
@@ -315,37 +326,43 @@ export class ThreadStore {
         docs[parsed.docPath] = sortSummaries(parsed.threads.map(summarizeThread));
       }
     }
-    return { version: 1, docs };
+    return { index: { version: 1, docs }, isWhole };
   }
 
-  private async readOrRebuildIndex(persistRebuild: boolean): Promise<ThreadIndexFile> {
+  private async readOrRebuildIndex(persistRebuild: boolean): Promise<{ index: ThreadIndexFile; isWhole: boolean }> {
     const indexExists = await this.runAdapterOp(() => this.adapter.exists(this.indexPath));
     if (indexExists) {
+      let raw: string | null = null;
       try {
-        const raw = await this.runAdapterOp(() => this.adapter.read(this.indexPath));
-        const parsed = parseIndexFile(raw);
-        if (parsed) return parsed;
+        raw = await this.runAdapterOp(() => this.adapter.read(this.indexPath));
       } catch {
         // Fall through to rebuild.
       }
-      await this.quarantineCorrupt(this.indexPath);
+      const index = raw === null ? null : parseIndexFile(raw);
+      if (index) return { index, isWhole: true };
+      if (raw !== null) await this.quarantineCorrupt(this.indexPath);
     } else {
       const dirExists = await this.runAdapterOp(() => this.adapter.exists(this.baseDir));
       if (!dirExists) {
-        return { version: 1, docs: {} };
+        return { index: { version: 1, docs: {} }, isWhole: true };
       }
     }
 
     const rebuilt = await this.scanDocFilesForIndex();
-    if (persistRebuild && (indexExists || Object.keys(rebuilt.docs).length > 0)) {
-      await this.safeWrite(this.indexPath, JSON.stringify(rebuilt, null, 2));
+    if (persistRebuild && rebuilt.isWhole && (indexExists || Object.keys(rebuilt.index.docs).length > 0)) {
+      await this.safeWrite(this.indexPath, JSON.stringify(rebuilt.index, null, 2));
     }
     return rebuilt;
   }
 
+  /**
+   * The threads are written by now, and the index only repeats what they say. If it cannot be brought up to date,
+   * it goes: the next one who needs it builds it again. An old one would hide threads for good.
+   */
   private updateIndexEntries(updates: Array<{ docPath: string; summaries: C.ThreadSummary[] | null }>): Promise<void> {
     return this.enqueueFile(this.indexPath, async () => {
-      const index = await this.readOrRebuildIndex(false);
+      const { index, isWhole } = await this.readOrRebuildIndex(false);
+      if (!isWhole) return this.safeRemove(this.indexPath);
       for (const { docPath, summaries } of updates) {
         if (!summaries || summaries.length === 0) {
           delete index.docs[docPath];
@@ -353,7 +370,12 @@ export class ThreadStore {
           index.docs[docPath] = sortSummaries(summaries);
         }
       }
-      await this.safeWrite(this.indexPath, JSON.stringify(index, null, 2));
+      try {
+        await this.safeWrite(this.indexPath, JSON.stringify(index, null, 2));
+      } catch (err) {
+        console.error('Side-Ask: could not write the list of side questions', err);
+        await this.safeRemove(this.indexPath);
+      }
     });
   }
 
@@ -423,7 +445,7 @@ export class ThreadStore {
     if (this.activeFlushes.size > 0) {
       await Promise.allSettled(Array.from(this.activeFlushes));
     }
-    const index = await this.enqueueFile(this.indexPath, () => this.readOrRebuildIndex(true));
+    const { index } = await this.enqueueFile(this.indexPath, () => this.readOrRebuildIndex(true));
     const diskSummaries = index.docs[docPath] ?? [];
     const pending = this.pendingSaves.get(docPath);
     if (!pending || pending.threadsById.size === 0) {
@@ -445,7 +467,7 @@ export class ThreadStore {
     if (this.activeFlushes.size > 0) {
       await Promise.allSettled(Array.from(this.activeFlushes));
     }
-    const index = await this.enqueueFile(this.indexPath, () => this.readOrRebuildIndex(true));
+    const { index } = await this.enqueueFile(this.indexPath, () => this.readOrRebuildIndex(true));
     const byId = new Map(Object.values(index.docs).flat().map((summary) => [summary.id, summary]));
     for (const { threadsById } of this.pendingSaves.values()) {
       for (const [id, thread] of threadsById) byId.set(id, summarizeThread(thread));
@@ -589,6 +611,9 @@ export class ThreadStore {
   /** One after the other: with A to B to C, the second move must find what the first one wrote. */
   renameDoc(from: string, to: string): Promise<void> {
     if (from === to) return Promise.resolve();
+    this.renames.push({ from, move: renaming(from, to) });
+    if (this.relinkTimer !== null) clearTimeout(this.relinkTimer);
+    this.relinkTimer = setTimeout(() => void this.relink(), RELINK_MS);
     const move = (this.moving ?? Promise.resolve()).then(() => this.move(from, to));
     const moving = move.catch(() => undefined).then(() => {
       if (this.moving === moving) this.moving = null;
@@ -597,78 +622,118 @@ export class ThreadStore {
     return move;
   }
 
+  /** Writes the new paths into the threads that quote or cite a renamed note. Never rejects: the next one tries again. */
+  private relink(): Promise<void> {
+    if (this.relinkTimer !== null) clearTimeout(this.relinkTimer);
+    this.relinkTimer = null;
+    this.relinking = this.relinking.then(async () => {
+      await this.settled();
+      const count = this.renames.length;
+      if (count === 0) return;
+      const old = this.renames.map(({ from }) => JSON.stringify(from).slice(1, -1));
+      try {
+        for (const filePath of await this.listDocFiles()) {
+          await this.enqueueFile(filePath, async () => {
+            if (!(await this.runAdapterOp(() => this.adapter.exists(filePath)))) return;
+            const raw = await this.runAdapterOp(() => this.adapter.read(filePath));
+            const parsed = old.some((path) => raw.includes(path)) ? parseDocFile(raw) : null;
+            if (!parsed) return;
+            let isChanged = false;
+            for (const { move } of this.renames) {
+              for (const thread of parsed.threads) if (moveLinks(thread, move)) isChanged = true;
+            }
+            if (isChanged) await this.safeWrite(filePath, JSON.stringify(parsed, null, 2));
+          });
+        }
+        this.renames.splice(0, count);
+      } catch (err) {
+        console.error('Side-Ask: could not bring quotes of a renamed note up to date', err);
+      }
+    });
+    return this.relinking;
+  }
+
   private async move(from: string, to: string): Promise<void> {
     await this.writePending();
 
-    const index = await this.enqueueFile(this.indexPath, () => this.readOrRebuildIndex(false));
+    const { index } = await this.enqueueFile(this.indexPath, () => this.readOrRebuildIndex(false));
     const folderPrefix = from.endsWith('/') ? from : `${from}/`;
     const matchingPaths = Object.keys(index.docs).filter(
       (docPath) => docPath === from || (from !== '' && docPath.startsWith(folderPrefix)),
     );
     if (matchingPaths.length === 0) return;
-    const newPathOf = (path: string): string =>
-      (path === from ? to : from !== '' && path.startsWith(folderPrefix) ? `${to}${path.slice(from.length)}` : path);
+    const newPathOf = renaming(from, to);
 
     const indexUpdates: Array<{ docPath: string; summaries: C.ThreadSummary[] | null }> = [];
+    const errors: unknown[] = [];
 
+    // One note that fails must not keep the others of its folder back.
     for (const oldPath of matchingPaths) {
-      const newPath = newPathOf(oldPath);
-      const oldFile = this.docFilePath(oldPath);
-      const newFile = this.docFilePath(newPath);
-
-      const movedThreads = await this.enqueueFile(oldFile, async () => {
-        const threads = await this.readDocThreads(oldPath, true);
-        return threads.map((t) => {
-          const moved = { ...cloneThread(t), docPath: newPath };
-          for (const { quotes = [], citations = [] } of moved.messages) {
-            for (const ref of [...quotes, ...citations]) ref.docPath = newPathOf(ref.docPath);
-          }
-          return moved;
-        });
-      });
-
-      if (movedThreads.length === 0) {
-        indexUpdates.push({ docPath: oldPath, summaries: null });
-        continue;
+      try {
+        await this.moveDoc(oldPath, newPathOf(oldPath), indexUpdates);
+      } catch (err) {
+        errors.push(err);
       }
-
-      const mergedSummaries = await this.enqueueFile(newFile, async () => {
-        const targetExisting = await this.readDocThreads(newPath, true);
-        const byId = new Map<string, C.Thread>();
-        for (const t of targetExisting) {
-          byId.set(t.id, t);
-        }
-        for (const t of movedThreads) {
-          const prev = byId.get(t.id);
-          if (!prev || t.updatedAt > prev.updatedAt) {
-            byId.set(t.id, t);
-          }
-        }
-        const merged = Array.from(byId.values());
-        const payload: DocThreadsFile = { docPath: newPath, threads: merged };
-        await this.safeWrite(newFile, JSON.stringify(payload, null, 2));
-        return sortSummaries(merged.map(summarizeThread));
-      });
-
-      if (oldFile !== newFile) {
-        await this.enqueueFile(oldFile, async () => {
-          await this.safeRemove(oldFile);
-        });
-      }
-
-      indexUpdates.push({ docPath: oldPath, summaries: null });
-      indexUpdates.push({ docPath: newPath, summaries: mergedSummaries });
     }
 
+    // Also after an error: the index has to say where the threads are now.
     if (indexUpdates.length > 0) {
       await this.updateIndexEntries(indexUpdates);
+    }
+    if (errors.length > 0) throw errors[0];
+  }
+
+  /** Adds to `indexUpdates` what is done, step by step. */
+  private async moveDoc(
+    oldPath: string,
+    newPath: string,
+    indexUpdates: Array<{ docPath: string; summaries: C.ThreadSummary[] | null }>,
+  ): Promise<void> {
+    const oldFile = this.docFilePath(oldPath);
+    const newFile = this.docFilePath(newPath);
+
+    // What the messages say about the renamed note follows when they are read.
+    const movedThreads = await this.enqueueFile(oldFile, async () => {
+      const threads = await this.readDocThreads(oldPath, true);
+      return threads.map((t) => ({ ...cloneThread(t), docPath: newPath }));
+    });
+
+    if (movedThreads.length === 0) {
+      indexUpdates.push({ docPath: oldPath, summaries: null });
+      return;
+    }
+
+    const mergedSummaries = await this.enqueueFile(newFile, async () => {
+      const targetExisting = await this.readDocThreads(newPath, true);
+      const byId = new Map<string, C.Thread>();
+      for (const t of targetExisting) {
+        byId.set(t.id, t);
+      }
+      for (const t of movedThreads) {
+        const prev = byId.get(t.id);
+        if (!prev || t.updatedAt > prev.updatedAt) {
+          byId.set(t.id, t);
+        }
+      }
+      const merged = Array.from(byId.values());
+      const payload: DocThreadsFile = { docPath: newPath, threads: merged };
+      await this.safeWrite(newFile, JSON.stringify(payload, null, 2));
+      return sortSummaries(merged.map(summarizeThread));
+    });
+    indexUpdates.push({ docPath: newPath, summaries: mergedSummaries });
+
+    if (oldFile !== newFile) {
+      await this.enqueueFile(oldFile, async () => {
+        await this.safeRemove(oldFile);
+      });
+      indexUpdates.push({ docPath: oldPath, summaries: null });
     }
   }
 
   async deleteOrphaned(existingDocPaths: Set<string>): Promise<number> {
     await this.flush();                 // also waits for renames
 
-    const index = await this.enqueueFile(this.indexPath, () => this.readOrRebuildIndex(false));
+    const { index } = await this.enqueueFile(this.indexPath, () => this.readOrRebuildIndex(false));
     const orphanedDocPaths = Object.keys(index.docs).filter(
       (docPath) => docPath !== '' && !existingDocPaths.has(docPath),
     );
@@ -698,6 +763,7 @@ export class ThreadStore {
   async flush(): Promise<void> {
     await this.settled();
     await this.writePending();
+    if (this.renames.length > 0) await this.relink();
   }
 
   private async writePending(): Promise<void> {

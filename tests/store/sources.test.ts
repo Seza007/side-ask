@@ -58,6 +58,20 @@ describe('SourceStore', () => {
     expect(await sources.text(one)).toBe('x');
   });
 
+  it('puts a removed source back into a note that was renamed meanwhile', async () => {
+    const link1 = await sources.add('dir/a.md', link('https://x.org/1'), 'x');
+    const note1 = await sources.add('dir/a.md', { kind: 'note', name: 'b', ref: 'dir/b.md' }, null);
+    const undoLink = await sources.remove('dir/a.md', link1.id);
+    const undoNote = await sources.remove('dir/a.md', note1.id);
+    await sources.renameDoc('dir', 'new');
+    await sources.renameDoc('new/a.md', 'c.md');
+    await undoLink();
+    await undoNote();
+    expect(await sources.list('dir/a.md')).toEqual([]);
+    expect(await sources.list('c.md')).toEqual([link1, { ...note1, ref: 'new/b.md' }]);
+    expect(await sources.text(link1)).toBe('x');
+  });
+
   it('follows a renamed note and folder, also one that is a source of another note', async () => {
     await sources.add('dir/a.md', link('https://x.org/1'), 'x');
     await sources.add('b.md', { kind: 'note', name: 'a', ref: 'dir/a.md' }, null);

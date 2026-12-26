@@ -291,8 +291,8 @@ export class SideAskSettingTab extends PluginSettingTab {
     this.renderModelSetting('pictureReader', 'Picture reader',
       'Describes your pictures for a model that cannot see them. It gets the pictures and your question, not the note. Automatic takes your default model, a favorite or a recent one if it can see, then the first that can.',
       ({ kind }) => getProvider(kind).takesImages === true);
-    this.renderModelSetting('artifactModel', 'Model for artifacts',
-      'Writes new ones, and answers on the pages of those that no model has yet. Automatic takes the same as for a new side question.', () => true);
+    this.renderModelSetting('artifactModel', 'Model in Studio',
+      'Writes new slides, documents and pages, and changes those that no model has yet. Automatic takes the same as for a new side question.', () => true);
   }
 
   private renderModelSetting(key: 'defaultModel' | 'pictureReader' | 'artifactModel', name: string, desc: string, isOffered: (sub: C.Subscription) => boolean): void {
@@ -406,9 +406,9 @@ export class SideAskSettingTab extends PluginSettingTab {
   private renderArtifacts(parent: HTMLElement): void {
     const { desk, settings } = this.host;
     if (!desk) return;
-    new Setting(parent).setName('Artifacts').setHeading();
+    new Setting(parent).setName('Studio').setHeading();
     new Setting(parent).setName('Open what agents make')
-      .setDesc('Slides, documents and pages that an agent outside of Obsidian has just made open next to your note. The focus stays where you are.')
+      .setDesc('Slides, documents and pages that an agent outside of Obsidian has just made open in a tab of their own. The focus stays where you are.')
       .addToggle((toggle) => {
         toggle.setValue(settings.openNewArtifacts).onChange((value) => {
           settings.openNewArtifacts = value;
@@ -425,9 +425,9 @@ export class SideAskSettingTab extends PluginSettingTab {
     }
     if (!launcher) {
       connect.setDesc('Any agent that takes MCP servers can make and change the same slides, documents and pages. Install the editor first.')
-        .addButton((button) => button.setButtonText('Open artifacts').onClick(() => {
+        .addButton((button) => button.setButtonText('Open Studio').onClick(() => {
           (this.app as unknown as { setting?: { close(): void } }).setting?.close();         // missing from obsidian.d.ts
-          desk.openLibrary(window).catch((e: unknown) => console.error('Side-Ask: could not open the slides and documents', e));
+          desk.openStudio(window).catch((e: unknown) => console.error('Side-Ask: could not open Studio', e));
         }));
       return;
     }

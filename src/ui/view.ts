@@ -519,8 +519,11 @@ export class SideAskView extends ItemView {
   /** Shows a thread once it is loaded, unless something else was opened meanwhile. */
   private showWhenOpen(opening: Promise<C.Thread>): void {
     this.keepPlace();
+    const { typed, opening: before } = this;
     this.thread = null;                  // what is typed from now on is for the next one
     this.typed = '';
+    // The thread that it was typed for does not show up any more, but keeps it.
+    if (typed) before?.then((thread) => this.addText(thread, typed), () => {});
     this.opening = opening;
     this.panel?.composer.setDraft(NO_DRAFT);
     this.panel?.composer.setBusy(false);
@@ -551,10 +554,7 @@ export class SideAskView extends ItemView {
     memory.show(this.ownWindow(), thread.id);
     const { typed } = this;
     this.typed = '';
-    if (typed) {
-      const { text } = controller.draft(thread.id);
-      controller.setDraft(thread.id, { text: text ? `${text} ${typed}` : typed });
-    }
+    if (typed) this.addText(thread, typed);
     this.panel?.composer.setDraft(controller.draft(thread.id));
     this.place = this.places.get(thread.id) ?? null;
     this.stick = !this.place;
@@ -564,6 +564,13 @@ export class SideAskView extends ItemView {
     this.showTabs();
     this.followText();
     this.showNews();
+  }
+
+  /** Puts what was typed while a thread was loading behind what waits in it. */
+  private addText({ id }: C.Thread, typed: string): void {
+    const { controller } = this.host;
+    const { text } = controller.draft(id);
+    controller.setDraft(id, { text: text ? `${text} ${typed}` : typed });
   }
 
   /** Remembers where the user is reading. Not if that is the end, because there every thread opens. */
@@ -757,7 +764,7 @@ export class SideAskView extends ItemView {
     }
     // Enter may come before the thread of a new note is loaded. What waits in that thread stays there then.
     const keepText = fromCommand || !this.thread;
-    this.typed = '';
+    if (!fromCommand) this.typed = '';   // that is the question
     const thread = await opening;
     const draft = controller.draft(thread.id);
     const refuse = (): void => {
@@ -1153,12 +1160,14 @@ export class SideAskView extends ItemView {
   private async openThread(id: string): Promise<void> {
     const { controller } = this.host;
     this.focusComposer();
+    const { opening } = this;
     const thread = await controller.open(this.docPath, id);
     if (!thread) {
       new Notice('That side question could not be read');
       return;
     }
-    if (!this.panel || thread.docPath !== this.docPath) return;      // the user went on to another note
+    // The user went on to another note or tab.
+    if (!this.panel || this.opening !== opening || thread.docPath !== this.docPath) return;
     const { thread: before } = this;
     const isInTheWay = before !== null && before !== thread && controller.isBlank(before.id);
     if (before && !isInTheWay) controller.openTab(before.id);
@@ -1172,10 +1181,12 @@ export class SideAskView extends ItemView {
     const { app, controller, docs, memory } = this.host;
     const { workspace } = app;
     const win = this.ownWindow();
+    const { opening } = this;
     if (!await controller.open(docPath, id)) {
       new Notice('That side question could not be read');
       return;
     }
+    if (!this.panel || this.opening !== opening) return;             // the user went on to something else
     controller.openTab(id);
     memory.show(win, id);                // the panel follows the note, and shows this thread then
     if (docs.pinnedPath(win) !== null || !docPath) docs.pin(docPath || null, win);

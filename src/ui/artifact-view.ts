@@ -1,19 +1,22 @@
-import { ItemView, Menu, Notice, setIcon, setTooltip } from 'obsidian';
+import { Component, ItemView, Menu, Notice, setIcon } from 'obsidian';
 import type { ViewStateResult, WorkspaceLeaf } from 'obsidian';
+import { canWrite } from '../artifacts/service';
 import type { ArtifactInfo, ArtifactKind, ArtifactService, Job } from '../artifacts/service';
 import { COPY_FORMATS } from '../artifacts/copy';
 import type { CopyFormat } from '../artifacts/copy';
 import { DOWNLOAD_MB } from '../artifacts/runtime';
 import { describeModel } from '../chat/controller';
-import { ARTIFACT_VIEW_TYPE } from '../contracts';
+import { ARTIFACT_VIEW_TYPE, STUDIO } from '../contracts';
 import type * as C from '../contracts';
+import { ArtifactBar } from './artifact-bar';
 import { iconButton } from './controls';
-import { KINDS } from './make-modal';
-import { openModelPicker } from './model-picker';
+import { MakeForm } from './make-form';
+import type { MakeChoice, MakeContext, MakeDraft } from './make-form';
+import { renderPassage } from './markdown';
 import { PageFrame } from './page-frame';
 import { dress } from './surface';
 
-export const ARTIFACT_ICON = 'presentation';
+export const ARTIFACT_ICON = 'shapes';
 
 export interface ArtifactHost {
   readonly settings: C.PluginSettings;
@@ -21,14 +24,22 @@ export interface ArtifactHost {
   readonly vaultId: string;
   readonly copies: { isKept(id: string): Promise<boolean>; keep(id: string, isOn: boolean): Promise<void> };
   saveCopy(id: string, format: CopyFormat, win: Window): Promise<void>;
-  openMaker(kind: ArtifactKind, win: Window): unknown;
+  /** What was typed below each artifact and not sent, and the model chosen there for one that an agent still has. */
+  readonly drafts: Map<string, { text?: string; model?: C.ModelRef }>;
+  /** What is chosen on the first page. */
+  readonly draft: MakeDraft;
+  usualModel(): C.ModelRef | null;
+  /** The note that something can be made from. `path`: the one that the person has chosen. */
+  noteFor(win: Window, path?: string): Promise<{ path: string; context: MakeContext }>;
+  chooseNote(onChoose: (path: string) => void): void;
+  makeNew(choice: MakeChoice, win: Window, docPath: string): Promise<void>;
   toggleFavorite(ref: C.ModelRef): void;
   refreshModels(subscriptionId: string): Promise<void>;
 }
 
 /** Who made an artifact, by the name that the program knows them under. */
 const MAKERS: Record<string, string> = {
-  obsidian: 'Side-Ask', 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', cursor: 'Cursor',
+  obsidian: STUDIO, 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', cursor: 'Cursor',
   gemini: 'Gemini', 'gemini-cli': 'Gemini', 'command-code': 'Command Code', commandcode: 'Command Code', cli: 'Terminal',
 };
 const TYPES: Record<string, { name: string; icon: string }> = {
@@ -36,9 +47,9 @@ const TYPES: Record<string, { name: string; icon: string }> = {
   page: { name: 'Page', icon: 'panel-top' }, design: { name: 'Design', icon: 'palette' }, whiteboard: { name: 'Whiteboard', icon: 'pen-tool' },
   data: { name: 'Dashboard', icon: 'chart-column' }, motion: { name: 'Film', icon: 'clapperboard' }, 'design-system': { name: 'Design system', icon: 'swatch-book' },
 };
-const OTHER = { name: 'Artifact', icon: 'shapes' };
+const OTHER = { name: 'Artifact', icon: 'file' };
 
-/** One pane: the list of all slides, documents and pages, or one of them with its editor. */
+/** One tab of Studio: its first page, where something new is made and all others are listed, or one artifact with its editor. */
 export class ArtifactView extends ItemView {
   id: string | null = null;
   private title = '';
@@ -57,15 +68,20 @@ export class ArtifactView extends ItemView {
   private wasMissing = false;
   private refreshing: number | null = null;
   private drawnJob = '';
-  private readonly modelAction: HTMLElement;
+  private bar: ArtifactBar | null = null;
+  private form: MakeForm | null = null;
+  /** What the answer of a model has started, for as long as it is shown. */
+  private answer: Component | null = null;
+  /** The note that the person has chosen on the first page. Empty: the one in use. */
+  private chosenNote = '';
+  private notes = 0;
+  private readonly homeAction: HTMLElement;
   private readonly saveAction: HTMLElement;
 
   constructor(leaf: WorkspaceLeaf, private readonly host: ArtifactHost) {
     super(leaf);
     this.navigation = true;
-    this.addAction('layout-grid', 'All artifacts', () => this.show(null));
-    this.addAction('plus', 'New artifact', () => this.host.openMaker('slides', this.containerEl.win));
-    this.modelAction = this.addAction('cpu', 'Model', () => this.pickModel());
+    this.homeAction = this.addAction('house', `${STUDIO} home: make something new, or open another`, () => this.show(null));
     this.saveAction = this.addAction('save', 'Save next to the note', () => void this.openSaveMenu());
   }
 
@@ -74,7 +90,7 @@ export class ArtifactView extends ItemView {
   }
 
   getDisplayText(): string {
-    return this.id === null ? 'Artifacts' : this.title || 'Artifact';
+    return this.id === null ? STUDIO : this.title || 'Artifact';
   }
 
   override getIcon(): string {
@@ -108,14 +124,22 @@ export class ArtifactView extends ItemView {
     contentEl.empty();
     contentEl.addClass('side-ask-artifacts');
     dress(contentEl, host.settings);
-    this.job = contentEl.createDiv({ cls: 'side-ask-job', attr: { role: 'status' } });
     this.stage = contentEl.createDiv({ cls: 'side-ask-stage' });
+    this.job = contentEl.createDiv({ cls: 'side-ask-job', attr: { role: 'status' } });
     this.wasReady = host.artifacts.state === 'ready';
     this.stopListening = host.artifacts.onChange(() => this.changed());
     this.registerEvent(this.app.workspace.on('css-change', () => this.page?.sendTheme()));
     // The page belongs to its window. In another one it has to be built again.
-    this.register(this.contentEl.onWindowMigrated(() => { if (this.id !== null) this.draw(); }));
+    this.register(this.contentEl.onWindowMigrated(() => {
+      if (this.id !== null) this.draw();
+      else {
+        this.form?.closePicker();                                // it hangs in the window before
+        void this.readNote();                                    // each window has its own note
+      }
+    }));
     this.registerInterval(window.setInterval(() => this.tick(), 1000));
+    // Another note may be in use when the person comes back here.
+    this.registerEvent(this.app.workspace.on('active-leaf-change', (leaf) => { if (leaf === this.leaf) void this.readNote(); }));
     this.draw();
   }
 
@@ -127,15 +151,24 @@ export class ArtifactView extends ItemView {
   override async onClose(): Promise<void> {
     this.stopListening();
     this.installing?.abort.abort();
-    this.page?.destroy();
-    this.page = null;
+    this.clear();
     this.stage = null;
     this.contentEl.empty();
   }
 
+  private clear(): void {
+    this.page?.destroy();
+    this.page = null;
+    this.bar?.destroy();
+    this.bar = null;
+    this.form?.closePicker();
+    this.form = null;
+  }
+
   settingsChanged(): void {
     dress(this.contentEl, this.host.settings);
-    this.drawModel();
+    this.bar?.update();
+    this.form?.show();
   }
 
   // ------------------------------------------------------------------------------------- all of it
@@ -144,11 +177,14 @@ export class ArtifactView extends ItemView {
     const { artifacts } = this.host;
     const { state } = artifacts;
     this.drawJob();
-    this.drawModel();
+    this.bar?.update();
     const isBack = state === 'ready' && !this.wasReady && this.lastState !== '';
     this.wasReady = state === 'ready';
     // The line that a page talks over ended, and with it the address that the page came from.
-    if (this.id !== null && this.page && isBack && this.lastState === 'broken') void this.page.load();
+    if (this.id !== null && this.page && isBack && this.lastState === 'broken') {
+      void this.page.load();
+      this.ensureBar(this.id);
+    }
     if (state === 'failed') this.lastState = 'broken';
     else if (state === 'ready') this.lastState = 'fine';
     if (this.wasMissing && state !== 'missing') this.draw();       // it was installed from another tab
@@ -166,13 +202,13 @@ export class ArtifactView extends ItemView {
   private draw(): void {
     const { stage } = this;
     if (!stage) return;
-    this.page?.destroy();
-    this.page = null;
+    this.clear();
     stage.empty();
     this.contentEl.toggleClass('is-list', this.id === null);
+    this.homeAction.toggle(this.id !== null);
+    this.saveAction.toggle(this.id !== null);
     this.drawTitle();
     this.drawJob();
-    this.drawModel();
     this.wasMissing = this.host.artifacts.state === 'missing';
     if (this.wasMissing) this.drawInstall(stage);
     else if (this.id === null) this.drawList(stage);
@@ -197,28 +233,63 @@ export class ArtifactView extends ItemView {
         this.drawTitle();
         this.app.workspace.requestSaveLayout();
       },
-      place: (hash) => { this.hash = hash; this.app.workspace.requestSaveLayout(); },
+      place: (hash) => { this.hash = hash; this.bar?.moved(); this.app.workspace.requestSaveLayout(); },
       home: () => this.show(null),
+      ask: () => this.bar?.focus(),
       loading: (isLoading) => { if (isLoading) covered('Opening…'); else cover.hide(); },
       failed: (message) => {
         cover.empty();
         cover.show();
         this.drawMessage(cover, 'This could not be opened', message, [
-          { text: 'Try again', isMain: true, run: () => void this.page?.load() },
+          { text: 'Try again', isMain: true, run: () => { void this.page?.load(); this.ensureBar(id); } },
           { text: 'Show all', run: () => this.show(null) },
         ]);
       },
     });
     void this.page.load();
+    this.ensureBar(id);
   }
 
-  private drawModel(): void {
-    const { id, host } = this;
-    this.modelAction.toggle(id !== null);
-    this.saveAction.toggle(id !== null);
-    if (id === null) return;
-    const model = host.artifacts.isOwn(id) ? host.artifacts.modelOf(id) : null;
-    setTooltip(this.modelAction, model ? `Answers here: ${describeModel(host.settings, model).label}` : 'Let one of your models answer here', { placement: 'bottom' });
+  /** A field that leads nowhere would be a lie, so the kind has to be known first. */
+  private ensureBar(id: string): void {
+    const { page } = this;
+    void this.host.artifacts.typeOf(id).then((type) => {
+      if (this.page === page && !this.bar && canWrite(type)) this.drawBar(id);
+    }, () => { /* the page tells what is wrong */ });
+  }
+
+  /** What to change, where, and which model does it. */
+  private drawBar(id: string): void {
+    const { host } = this;
+    const { artifacts, drafts } = host;
+    const note = (change: { text?: string; model?: C.ModelRef }): void => { drafts.set(id, { ...drafts.get(id), ...change }); };
+    this.bar = new ArtifactBar(this.contentEl, {
+      settings: host.settings,
+      draft: () => drafts.get(id)?.text ?? '',
+      onDraft: (text) => note({ text }),
+      model: () => (artifacts.isOwn(id) ? null : drafts.get(id)?.model) ?? artifacts.modelOf(id),
+      onModel: (model) => {
+        // An artifact that an agent has made stays with that agent until something is asked here.
+        if (!artifacts.isOwn(id)) {
+          note({ model });
+          this.bar?.update();
+          return;
+        }
+        artifacts.setModel(id, model, this.title).catch((e: unknown) => {
+          console.error('Side-Ask: could not give an artifact to another model', e);
+          new Notice(`The model could not take this over: ${e instanceof Error ? e.message : String(e)}`);
+        });
+      },
+      job: () => artifacts.jobs.get(id),
+      place: () => artifacts.placeOf(id),
+      send: (text, context) => {
+        const model = artifacts.isOwn(id) ? undefined : drafts.get(id)?.model;
+        return artifacts.ask(id, text, { ...(this.id === id && { title: this.title }), ...(context && { context }), ...(model && { model }) });
+      },
+      stop: () => artifacts.stop(id),
+      onToggleFavorite: (ref) => host.toggleFavorite(ref),
+      onRefresh: (subscriptionId) => host.refreshModels(subscriptionId),
+    });
   }
 
   /** What a copy in the vault can be, and whether it follows the artifact. */
@@ -227,9 +298,10 @@ export class ArtifactView extends ItemView {
     if (id === null) return;
     try {
       const [{ type }, isKept] = await Promise.all([host.artifacts.about(id), host.copies.isKept(id)]);
+      if (this.id !== id || !this.stage) return;                 // something else is shown by now
       const formats = COPY_FORMATS[type as ArtifactKind];
       if (!formats) {
-        new Notice('Side-Ask can save slides, documents and pages. For this kind, use Share → Export in the artifact.');
+        new Notice(`${STUDIO} can save slides, documents and pages. For this kind, use Share → Export in the artifact.`);
         return;
       }
       const isBusy = host.artifacts.jobs.get(id)?.state === 'running';
@@ -252,23 +324,6 @@ export class ArtifactView extends ItemView {
     }
   }
 
-  private pickModel(): void {
-    const { id, host } = this;
-    if (id === null) return;
-    openModelPicker({
-      anchor: this.modelAction, settings: host.settings, current: host.artifacts.isOwn(id) ? host.artifacts.modelOf(id) : null,
-      onPick: (ref) => {
-        host.artifacts.setModel(id, ref, this.title).catch((e: unknown) => {
-          console.error('Side-Ask: could not give an artifact to another model', e);
-          new Notice(`The model could not take this over: ${e instanceof Error ? e.message : String(e)}`);
-        });
-      },
-      onToggleFavorite: (ref) => host.toggleFavorite(ref),
-      onRefresh: (subscriptionId) => host.refreshModels(subscriptionId),
-      onClose: () => {},
-    });
-  }
-
   /** What a model does with this artifact, or how the last time went. */
   private drawJob(): void {
     const { job: el, id, host } = this;
@@ -280,6 +335,8 @@ export class ArtifactView extends ItemView {
     const drawn = job ? JSON.stringify([id, name, job.state, job.step, job.text, job.problems, job.startedAt]) : '';
     if (drawn === this.drawnJob && el.hasChildNodes() === (job !== undefined)) return;
     this.drawnJob = drawn;
+    if (this.answer) this.removeChild(this.answer);
+    this.answer = null;
     if (!job || id === null) { el.empty(); return; }
     const { activeElement } = el.ownerDocument;
     const focused = el.contains(activeElement) ? nameOf(activeElement!) : null;
@@ -287,7 +344,8 @@ export class ArtifactView extends ItemView {
     el.toggleClass('is-running', job.state === 'running');
     el.toggleClass('is-failed', job.state === 'failed');
     const text = el.createDiv({ cls: 'side-ask-job-text' });
-    text.createSpan({ text: job.state === 'running' ? stepText(name, job) : job.text });
+    if (job.state === 'done') this.drawAnswer(text, job.text);
+    else text.createSpan({ text: job.state === 'running' ? stepText(name, job) : job.text });
     // Some models think for minutes, and the seconds show that the work goes on. A screen reader hears only the steps.
     if (job.state === 'running') text.createSpan({ cls: 'side-ask-job-time', text: elapsed(job), attr: { 'aria-hidden': 'true' } });
     if (job.state !== 'running' && job.problems.length > 0) text.createDiv({ cls: 'side-ask-job-problems', text: job.problems.join('\n') });
@@ -309,22 +367,61 @@ export class ArtifactView extends ItemView {
     }
   }
 
+  /** A question about an artifact can have a long answer, with formulas and lists. */
+  private drawAnswer(text: HTMLElement, markdown: string): void {
+    const el = text.createDiv({ cls: 'side-ask-job-answer' });
+    this.answer = this.addChild(new Component());
+    renderPassage({ app: this.app, settings: () => this.host.settings }, markdown, el, '', this.answer).catch((e: unknown) => {
+      console.error('Side-Ask: could not render an answer', e);
+      el.setText(markdown);
+    });
+  }
+
   // ---------------------------------------------------------------------------------------- the list
 
+  /** Something new comes first, and below it all that there is. */
   private drawList(stage: HTMLElement): void {
+    const { host } = this;
+    stage.createEl('h2', { cls: 'side-ask-studio-title', text: 'What do you want to make?' });
+    let docPath = '';
+    this.form = new MakeForm(stage.createDiv({ cls: 'side-ask-studio-new' }), {
+      settings: host.settings, draft: host.draft, usualModel: () => host.usualModel(),
+      context: { source: null, sources: 0, canFind: false, place: 'in the vault' },
+      onMake: (choice) => host.makeNew(choice, this.containerEl.win, choice.withSource ? docPath : ''),
+      onDone: () => {},
+      onChooseSource: () => host.chooseNote((path) => {
+        this.chosenNote = path;
+        host.draft.withSource = true;
+        void this.readNote();
+      }),
+      onToggleFavorite: (ref) => host.toggleFavorite(ref),
+      onRefresh: (subscriptionId) => host.refreshModels(subscriptionId),
+    });
+    this.onNote = (path) => { docPath = path; };
+    void this.readNote();
+
     const top = stage.createDiv({ cls: 'side-ask-artifact-top' });
-    const search = top.createEl('input', { cls: 'side-ask-artifact-search', type: 'search', placeholder: 'Search artifacts', attr: { 'aria-label': 'Search artifacts' } });
+    top.createEl('h3', { text: 'Your artifacts' });
+    const search = top.createEl('input', { cls: 'side-ask-artifact-search', type: 'search', placeholder: 'Search by title or kind', attr: { 'aria-label': 'Search your artifacts' } });
     search.value = this.query;
     search.addEventListener('input', () => { this.query = search.value; this.fillList(); });
-    for (const kind of Object.keys(KINDS) as ArtifactKind[]) {
-      const button = top.createEl('button', { cls: 'side-ask-artifact-new', type: 'button' });
-      setIcon(button.createSpan(), KINDS[kind].icon);
-      button.createSpan({ text: `New ${KINDS[kind].many}` });
-      button.addEventListener('click', () => this.host.openMaker(kind, this.containerEl.win));
-    }
     stage.createDiv({ cls: 'side-ask-artifact-list', attr: { role: 'list' } });
     this.fillList();
     void this.refreshList();
+    if (this.app.workspace.getActiveViewOfType(ArtifactView) === this) this.form.focus();
+  }
+
+  private onNote: (path: string) => void = () => {};
+
+  /** Which note is offered on the first page. */
+  private async readNote(): Promise<void> {
+    if (!this.form) return;
+    const run = ++this.notes;
+    const { form } = this;
+    const { path, context } = await this.host.noteFor(this.containerEl.win, this.chosenNote || undefined);
+    if (run !== this.notes || form !== this.form) return;
+    this.onNote(path);
+    form.setContext(context);
   }
 
   private async refreshList(): Promise<void> {
@@ -357,9 +454,7 @@ export class ArtifactView extends ItemView {
     if (found.length === 0) {
       if (words.length > 0) this.drawMessage(list, `Nothing matches “${this.query.trim()}”`, 'Search by title or kind.', []);
       else {
-        this.drawMessage(list, 'No artifacts yet', 'Open a note and make slides, a document or an interactive page from it. Any of your models can write them, and you can change them here.', [
-          { text: 'Make slides', isMain: true, run: () => this.host.openMaker('slides', this.containerEl.win) },
-        ]);
+        this.drawMessage(list, 'Nothing here yet', 'Slides, documents and interactive pages that you or your agents make are listed here.', []);
       }
       return;
     }
@@ -373,7 +468,10 @@ export class ArtifactView extends ItemView {
       const maker = owner.split(':')[0]!;
       text.createSpan({ cls: 'side-ask-artifact-detail', text: [name, isBusy ? 'being written' : ago(updatedAt), maker && (MAKERS[maker] ?? maker)].filter(Boolean).join(' · ') });
       setIcon(row.createSpan({ cls: 'side-ask-artifact-go' }), 'chevron-right');
-      row.addEventListener('click', () => this.show(id, title));
+      row.addEventListener('click', (event) => {
+        if (event.ctrlKey || event.metaKey) this.app.workspace.getLeaf('tab').setViewState({ type: ARTIFACT_VIEW_TYPE, active: true, state: { id, title } }).catch((e: unknown) => console.error('Side-Ask: could not open an artifact', e));
+        else this.show(id, title);
+      });
       if (id === focused) row.focus();
     }
   }

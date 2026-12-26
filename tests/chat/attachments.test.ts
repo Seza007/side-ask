@@ -483,3 +483,16 @@ describe('CLIs', () => {
     expect(existsSync(dirs.scratch)).toBe(true);
   });
 });
+
+describe('a tab with an unsent picture that is closed', () => {
+  it('lets the picture go, and undoing brings it back', async () => {
+    const inMemory = (): number => (t.controller as unknown as { bytes: Map<string, Uint8Array> }).bytes.size;
+    t.controller.attach(thread.id, { name: 'a.png', kind: 'image', mime: 'image/png' }, png);
+    const [ref] = t.controller.draft(thread.id).attachments;
+    const undo = t.controller.closeTab(thread.id);
+    expect(inMemory()).toBe(0);
+    undo();
+    expect(t.controller.draft(thread.id).attachments).toEqual([ref]);
+    expect(inMemory()).toBe(1);
+  });
+});

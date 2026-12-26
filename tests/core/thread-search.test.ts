@@ -134,4 +134,56 @@ describe('findThread', () => {
     };
     expect(findThread(thread, 'needle')).toBe('first second needle third');
   });
+
+  it('keeps the match in the snippet when lowercasing lengthens preceding characters', () => {
+    const body = `${'İ'.repeat(30)} needle here`;
+    const result = findThread({ title: 'Notes', messages: [msg('assistant', body)] }, 'needle');
+    expect(result).not.toBeNull();
+    expect(result).toContain('needle');
+  });
+
+  it('maps matches containing expanding uppercase characters and ignores spaces inside the match', () => {
+    const body = `${'İ'.repeat(30)}İneedle here`;
+    const result = findThread({ title: 'Notes', messages: [msg('assistant', body)] }, 'needle');
+    expect(result).not.toBeNull();
+    expect(result).toContain('needle');
+
+    const withWord = `${'İ'.repeat(30)} İneedle here`;
+    const wordResult = findThread({ title: 'Notes', messages: [msg('assistant', withWord)] }, 'İneedle');
+    expect(wordResult).toBe('…İneedle here');
+  });
+
+  it('never splits a surrogate pair at the start or end of a snippet', () => {
+    const hasLoneSurrogate = (s: string): boolean => {
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c >= 0xD800 && c <= 0xDBFF) {
+          const next = s.charCodeAt(i + 1);
+          if (!(next >= 0xDC00 && next <= 0xDFFF)) return true;
+          i++;
+        } else if (c >= 0xDC00 && c <= 0xDFFF) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // Start boundary would land in the middle of a surrogate pair (found = 62, at = 38).
+    const startCut = `x${'🚀'.repeat(30)}needle`;
+    const startResult = findThread({ title: 'Notes', messages: [msg('assistant', startCut)] }, 'eedle')!;
+    expect(startResult).toContain('eedle');
+    expect(hasLoneSurrogate(startResult)).toBe(false);
+
+    // End boundary would land in the middle of a surrogate pair (119 + 1 = 120).
+    const endCut = `${'a'.repeat(119)}🚀 tail`;
+    const endResult = findThread({ title: 'Notes', messages: [msg('assistant', endCut)] }, 'a')!;
+    expect(hasLoneSurrogate(endResult)).toBe(false);
+    expect(endResult).toBe(`${'a'.repeat(119)}🚀…`);
+
+    // No trailing ellipsis when adjusting the end reaches the real end of the text.
+    const exactEnd = `${'a'.repeat(119)}🚀`;
+    const exactResult = findThread({ title: 'Notes', messages: [msg('assistant', exactEnd)] }, 'a')!;
+    expect(hasLoneSurrogate(exactResult)).toBe(false);
+    expect(exactResult).toBe(exactEnd);
+  });
 });

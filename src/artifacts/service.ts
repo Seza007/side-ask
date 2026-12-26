@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { STUDIO } from '../contracts';
 import type * as C from '../contracts';
 import { newId } from '../core/ids';
 import { Bridge, BridgeError } from './bridge';
@@ -9,12 +10,16 @@ import { Maker } from './maker';
 import type { Made, MakeInput, MakerDeps, MakeStep, Picture } from './maker';
 import { replaceMath, toPlainMath } from './math';
 import { PAGE } from './page';
+import { docPlace, slidePlace } from './place';
+import type { DocContextResult, DocTab, Place, SlideContextResult } from './place';
 import type { Runtime } from './runtime';
+
+export type { Place } from './place';
 
 /** Decks, documents and pages: who makes them, with which model, what goes on in them, and what is asked about them on their page. */
 
 export type ArtifactKind = 'slides' | 'docs' | 'page';
-const isKind = (type: string | undefined): type is ArtifactKind => type === 'slides' || type === 'docs' || type === 'page';
+export const canWrite = (type: string): type is ArtifactKind => type === 'slides' || type === 'docs' || type === 'page';
 export interface ArtifactInfo { id: string; url: string; title: string; type: string; updatedAt: string; owner: string }
 
 /** Something that a model does with one artifact. The last one stays, so that the page can tell how it went. */
@@ -60,6 +65,7 @@ const LIST = 100;
 /** An artifact that is older when the line opens was not made just now. */
 const FRESH_MS = 20_000;
 const SETTLE_MS = 1_200;
+const UNSUPPORTED_KIND = `${STUDIO} can write slides, documents and pages. For this kind, ask an agent that has the Artifact tool, such as Claude Code.`;
 
 export const idOf = (url: string): string => url.split('/').pop() ?? url;
 export const urlOf = (id: string): string => `open-artifacts://artifact/${id}`;
@@ -79,12 +85,14 @@ export class ArtifactService {
   private origins: string[] = [];
   /** The sessions that the program knows of since the line opened. */
   private readonly attached = new Set<string>();
+  /** Remembers each artifact's type so placeOf need not ask about pages twice. */
+  private readonly types = new Map<string, string>();
   private closed = false;
 
   constructor(private readonly deps: ServiceDeps) {
     const options: ConstructorParameters<typeof Bridge>[0] = {
       command: () => deps.runtime.command(['harness', '--stdio', '--harness', 'obsidian']),
-      caps: { agentName: 'Side-Ask', wake: { resume: true }, open: { embed: 'view', origins: [] }, sessions: { start: true, models: true } },
+      caps: { agentName: STUDIO, wake: { resume: true }, open: { embed: 'view', origins: [] }, sessions: { start: true, models: true } },
       requests: {
         'host.open': ({ url, title }) => { deps.show(this.known(idOf(String(url)), title), false); return { opened: true }; },
         'shell.event': ({ view, event }) => { this.shells.get(String(view))?.(event ?? {}); return { ok: true }; },
@@ -183,7 +191,37 @@ export class ArtifactService {
   async about(id: string): Promise<{ title: string; type: string; root: string }> {
     await this.ready();
     const { title, type, root } = await this.toolFor(id, 'Artifact', { action: 'read', url: urlOf(id) }) as { title?: string; type?: string; root?: string };
-    return { title: title || 'Untitled', type: String(type ?? '').split('/').pop()!, root: root ?? '' };
+    const kind = String(type ?? '').split('/').pop()!;
+    if (kind) this.types.set(id, kind);
+    return { title: title || 'Untitled', type: kind, root: root ?? '' };
+  }
+
+  /** The kind of an artifact, which never changes. */
+  async typeOf(id: string): Promise<string> {
+    return this.types.get(id) ?? (await this.about(id)).type;
+  }
+
+  /** Where the person currently is inside a deck or document, or null when unavailable or a page. */
+  async placeOf(id: string): Promise<Place | null> {
+    try {
+      await this.ready();
+      const type = await this.typeOf(id);
+      if (type !== 'slides' && type !== 'docs') return null;
+      const call = (name: string, args: object): Promise<unknown> =>
+        this.toolFor(id, 'Artifact', { action: 'call', url: urlOf(id), name, args });
+      const answer = await call('context', {});
+      if (type === 'slides') return slidePlace(answer as SlideContextResult);
+      const docAnswer = answer as DocContextResult;
+      const { files = [] } = await call('read', { call: {} }) as { files?: DocTab[] };
+      const selected = docAnswer?.context?.selected;
+      if (!Array.isArray(selected) || selected.length === 0) return docPlace(docAnswer, files);
+      const tabId = docAnswer.context?.tab || (files.length === 1 ? files[0]?.id : undefined);
+      if (!tabId) return docPlace(docAnswer, files);
+      const { xml = '' } = await call('read', { call: { ref: { object: 'node', id: tabId }, payload: { kind: 'view' } } }) as { xml?: string };
+      return docPlace(docAnswer, files, xml);
+    } catch {
+      return null;
+    }
   }
 
   /** The text of a document, tab by tab. */
@@ -244,6 +282,7 @@ export class ArtifactService {
     const { url } = await this.tool(session, 'Artifact', { action: 'publish', type_url: `open-artifacts://type/${kind}`, title }) as { url: string };
     const id = idOf(url);
     this.seen?.add(id);
+    this.types.set(id, kind);
     this.owned!.set(id, { session, model, ...(brief.doc && { doc: brief.doc }) });
     this.save();
     let { find } = brief;
@@ -258,6 +297,22 @@ export class ArtifactService {
     };
     start();
     return { id, url, title, type: kind, updatedAt: new Date().toISOString(), owner: `obsidian:${session}` };
+  }
+
+  /** Queues a question or edit request from the question field below an artifact. */
+  async ask(id: string, text: string, options: { context?: string; model?: C.ModelRef; title?: string } = {}): Promise<void> {
+    if (!text.trim()) return;
+    await this.ready();
+    const { type, title } = await this.about(id);
+    if (!canWrite(type)) throw new Error(UNSUPPORTED_KIND);
+    if (!this.isOwn(id)) {
+      const model = options.model ?? this.modelOf(id);
+      if (!model) throw new Error('Choose a model first.');
+      await this.setModel(id, model, options.title ?? title);
+    } else if (options.model) {
+      await this.setModel(id, options.model, options.title ?? title);
+    }
+    this.change(id, type, text.slice(0, MAX_REQUEST), options.context);
   }
 
   stop(id: string): void {
@@ -297,10 +352,11 @@ export class ArtifactService {
       try {
         await this.status(session, 'running');
         const { say: written, problems, changed } = await work(new Maker(deps), more);
-        const say = [replaceMath(written, toPlainMath), ...told].filter(Boolean).join('\n');     // nothing draws formulas in a message
-        Object.assign(job, { state: 'done', text: say, problems });
+        const withTold = (text: string): string => [text, ...told].filter(Boolean).join('\n\n') || (changed ? 'Done.' : 'Nothing was changed.');
+        const say = withTold(replaceMath(written, toPlainMath));                                 // nothing draws formulas in a comment, but the pane does
+        Object.assign(job, { state: 'done', text: withTold(written), problems });
         if (changed) this.deps.written?.(id);
-        answer = [say || (changed ? 'Done.' : 'Nothing was changed.'), ...problems.map((problem) => `- ${problem}`)].join('\n');
+        answer = [say, ...problems.map((problem) => `- ${problem}`)].join('\n');
       } catch (e) {
         if (!abort.signal.aborted) console.error('Side-Ask: a model could not finish an artifact', e);
         Object.assign(job, { state: 'failed', text: abort.signal.aborted ? 'Stopped. What was written until then stays.' : messageOf(e) });
@@ -345,7 +401,8 @@ export class ArtifactService {
       const others = threads.filter((one) => !comments || !named.includes(one.id));
       return [comments, ...others.map(({ text, where }) => (text && where ? `${text} (at: ${where})` : text)), ...typed.map(({ userText, text }) => userText || text)].filter(Boolean).join('\n\n') || context;
     };
-    const targets = new Set([...named, ...[...threads, ...typed].map((one) => one.id)]);
+    const threadTargets = new Set([...named, ...threads.map((one) => one.id)]);
+    const targets = new Set([...threadTargets, ...typed.map((one) => one.id)]);
     this.change(id, String(source.type ?? ''), ask, context, async (text) => {
       let isTold = targets.size > 0;
       for (const to of targets) {
@@ -354,7 +411,8 @@ export class ArtifactService {
           console.warn('Side-Ask: could not answer on the page of an artifact', e);
         });
       }
-      return isTold;
+      // Only dismiss when every target was a comment thread that can display the answer on the page.
+      return isTold && targets.size === threadTargets.size;
     });
     return { status: 'delivered' };
   }
@@ -396,8 +454,8 @@ export class ArtifactService {
   private change(id: string, typeName: string, asked: string | (() => Promise<string>), context?: string, reply?: (text: string) => Promise<boolean>): void {
     const url = urlOf(id);
     const start = (): void => this.run(id, this.modelOf(id)!, async (maker, more) => {
-      const type = typeName.split('/').pop() || (await this.list()).find((one) => one.id === id)?.type;
-      if (!isKind(type)) throw new Error('Side-Ask can write slides, documents and pages. For this kind, ask an agent that has the Artifact tool, such as Claude Code.');
+      const type = (typeName.split('/').pop() || (await this.list()).find((one) => one.id === id)?.type) ?? '';
+      if (!canWrite(type)) throw new Error(UNSUPPORTED_KIND);
       const request = typeof asked === 'string' ? asked : await asked();
       const find = this.deps.searchFor?.(request);
       const { doc = '' } = this.owned!.get(id) ?? {};

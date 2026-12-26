@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { citationPlaceholder } from '../../src/contracts';
 import type { ChatMessage, QuoteRef } from '../../src/contracts';
 import { hashText } from '../../src/core/ids';
-import { copyMarkdown, formatCallout, insertAfterLine, insertCallout } from '../../src/obsidian/export';
+import { copyMarkdown, formatCallout, insertAfterLine, insertCallout, noteTitle } from '../../src/obsidian/export';
 
 const PATH = 'notes/a.md';
 const answer = (text: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
@@ -157,5 +157,18 @@ describe('insertCallout', () => {
   it('rejects when the note is gone', async () => {
     const { app } = setup('', 'closed');
     await expect(insertCallout(app, { question: 'q', answer: answer('hi'), docPath: 'gone.md' })).rejects.toThrow('gone.md');
+  });
+});
+
+describe('noteTitle', () => {
+  it('never is the name of a device of Windows', () => {
+    expect(['CON', 'nul', 'Com1', 'CON.foo'].map((title) => noteTitle(title))).toEqual(['CON note', 'nul note', 'Com1 note', 'CON note.foo']);
+    expect(noteTitle('Control')).toBe('Control');
+  });
+
+  it('fits into the 255 bytes of a file name, with whole signs', () => {
+    const name = noteTitle('😀'.repeat(80));
+    expect(Buffer.byteLength(name)).toBeLessThanOrEqual(200);
+    expect(name).toBe('😀'.repeat(50));
   });
 });

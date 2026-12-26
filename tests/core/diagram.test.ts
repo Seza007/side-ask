@@ -109,7 +109,40 @@ it('hueOf knows the name of a colour, and that grey is none', () => {
   expect(['#1565c0', '#f96', 'crimson', '#4caf50', 'lightgray', '#eee', '#fff3e0', '#7b1fa2', 'rgb(1,2,3)'].map(hueOf)).toEqual(['blue', 'orange', 'red', 'green', null, null, 'orange', 'purple', null]);
 });
 
+describe('tags in a diagram', () => {
+  const label = (text: string): string => disarmDiagram(`flowchart TD\nA["${text}"]`).split('\n')[1]!;
+
+  it('leaves none that is put together from the rest of another', () => {
+    for (const text of ['<im<img src=x>g src=https://evil.example/p.png>', '<scr<script>ipt>alert(1)</scr</script>ipt>', '<sv<svg>g onload=alert(1)></sv</svg>g>']) {
+      expect(label(text), text).not.toMatch(/<\/?(?:img|script|svg)/i);
+    }
+  });
+
+  it('knows that a sign in quotes does not end a tag', () => {
+    expect(label("<img alt='a>b' src='https://evil.example/p.png'>x")).toBe('A["x"]');
+  });
+
+  it('takes the attributes of the others, and keeps the tags that format', () => {
+    expect(label("<a href='javascript:alert(1)'>click</a>")).toBe('A["<a>click</a>"]');
+    expect(label('<b onclick=alert(1)>x</b><br/>y')).toBe('A["<b>x</b><br/>y"]');
+    expect(label('<b/onclick=alert(1)>x</b>')).toBe('A["<b>x</b>"]');
+  });
+
+  it('leaves alone what only looks like a tag', () => {
+    for (const text of ['x <y and z> 3', 'a < b = c']) expect(label(text)).toBe(`A["${text}"]`);
+    for (const line of ['  A <|-- B', '  class A { <<interface>> }', '  A : List<T> all']) expect(disarmDiagram(`classDiagram\n${line}`)).toBe(`classDiagram\n${line}`);
+  });
+});
+
+it('gives a class with the name of a property of every object a colour', () => {
+  expect(dressDiagram('flowchart TD\nA[Start]:::constructor')).toMatch(/classDef constructor fill:#/);
+});
+
 describe('repairDiagram', () => {
+  it('ends when the source has the signs that it uses itself', () => {
+    expect(repairDiagram('flowchart TD\nA["\u00010\u0001"] --> B["x\u0001999\u0001y"]')).toBe('flowchart TD\nA["0"] --> B["x999y"]');
+  });
+
   const line = (text: string): string => repairDiagram(`flowchart TD\n${text}`).split('\n')[1]!;
   it.each([
     ['A[UPF (data)] --> B[SMF]', 'A["UPF (data)"] --> B[SMF]'],

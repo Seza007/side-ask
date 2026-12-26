@@ -1,5 +1,6 @@
 import { MarkdownView, Notice } from 'obsidian';
 import type { Plugin } from 'obsidian';
+import { STUDIO } from '../contracts';
 import { PRESETS } from '../core/prompt';
 import type { ArtifactDesk } from '../ui/artifact-desk';
 import { ARTIFACT_ICON } from '../ui/artifact-view';
@@ -37,8 +38,8 @@ export function registerCommands(plugin: CommandHost): void {
   add('stop', 'Stop response', 'square', (win) => stopResponse(plugin, win));
   const { desk } = plugin;
   if (desk) {
-    add('open-artifacts', 'Open artifacts', ARTIFACT_ICON, (win) => desk.openLibrary(win));
-    add('make-slides', 'Make slides from this note', ARTIFACT_ICON, (win) => desk.openMaker('slides', win));
+    add('open-artifacts', `Open ${STUDIO}`, ARTIFACT_ICON, (win) => desk.openStudio(win));
+    add('make-slides', 'Make slides from this note', 'presentation', (win) => desk.openMaker('slides', win));
     add('make-document', 'Make a document from this note', 'file-text', (win) => desk.openMaker('docs', win));
     add('make-page', 'Make an interactive page from this note', 'panel-top', (win) => desk.openMaker('page', win));
   }

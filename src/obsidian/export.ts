@@ -79,10 +79,20 @@ export async function saveThread(app: App, thread: C.Thread): Promise<TFile> {
   }
 }
 
+/** With an extension and a number there is room for these in the 255 bytes that a file name can have. */
+const MAX_NAME_BYTES = 200;
+/** Windows has devices of these names, and refuses files. */
+const DEVICE = /^(?:con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i;
+
 /** A file name that every system and every link accepts. */
 export function noteTitle(title: string, unnamed = 'Side-Ask thread'): string {
   const name = title.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim();
-  return [...name].slice(0, 80).join('').replace(/^[. ]+|[. …]+$/g, '') || unnamed;
+  let kept = '';
+  for (const sign of [...name].slice(0, 80)) {
+    if (Buffer.byteLength(kept + sign) > MAX_NAME_BYTES) break;
+    kept += sign;
+  }
+  return kept.replace(/^[. ]+|[. …]+$/g, '').replace(DEVICE, '$& note') || unnamed;
 }
 
 export function formatThread(thread: C.Thread, textOf: (message: C.ChatMessage) => string = copyMarkdown): string {

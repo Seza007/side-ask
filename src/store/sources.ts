@@ -3,6 +3,8 @@ import type { DataAdapter } from 'obsidian';
 import { MAX_SOURCES } from '../contracts';
 import type * as C from '../contracts';
 import { newId } from '../core/ids';
+import { renaming } from '../core/moves';
+import type { Move } from '../core/moves';
 
 const ID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -14,6 +16,7 @@ export class SourceStore {
   private notes: Map<string, C.NoteSource[]> | null = null;          // by path; few notes have any
   private loading: Promise<Map<string, C.NoteSource[]>> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly moves: Move[] = [];          // every rename, so undo follows moved notes
   private readonly listeners = new Set<(docPath: string) => void>();
 
   /** `ready` makes the folder of the side questions with its .gitignore. Without it, nothing is written. */
@@ -61,7 +64,9 @@ export class SourceStore {
 
   /** Returns how to undo this. */
   async remove(docPath: string, id: string): Promise<() => Promise<void>> {
+    let since = 0;
     const { source, text } = await this.change(docPath, async (sources) => {
+      since = this.moves.length;
       const at = sources.findIndex((one) => one.id === id);
       const [gone] = at < 0 ? [] : sources.splice(at, 1);
       const kept = gone ? await this.text(gone) : null;
@@ -69,10 +74,11 @@ export class SourceStore {
       return { source: gone, text: kept };
     });
     if (source && text !== null) await this.discard(source.id);
-    return () => this.change(docPath, async (sources) => {
+    // Resolve the target when undo actually runs, in case a rename is queued ahead of it.
+    return () => this.change(() => this.moved(docPath, since), async (sources) => {
       if (!source || sources.some((one) => one.id === id)) return;
       if (text !== null) await this.write(this.textPath(id), text);
-      sources.push(source);
+      sources.push(source.kind === 'note' ? { ...source, ref: this.moved(source.ref, since) } : source);
       sources.sort((a, b) => a.n - b.n);
     });
   }
@@ -80,9 +86,10 @@ export class SourceStore {
   /** `from` is a note or a folder. Other notes may have it as a source. */
   renameDoc(from: string, to: string): Promise<void> {
     if (from === '' || from === to) return Promise.resolve();
-    const move = (path: string): string => (path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path);
+    const move = renaming(from, to);
     return this.enqueue(async () => {
       const notes = await this.load();
+      this.moves.push(move);
       for (const [docPath, sources] of [...notes]) {
         const target = move(docPath);
         let isChanged = target !== docPath;
@@ -133,17 +140,22 @@ export class SourceStore {
   /** So that a number is not given twice, at least until Obsidian closes: an answer may still speak of the source that had it. */
   private readonly highest = new Map<string, number>();
 
-  private change<T>(docPath: string, edit: (sources: C.NoteSource[]) => T | Promise<T>): Promise<T> {
+  private change<T>(docPath: string | (() => string), edit: (sources: C.NoteSource[]) => T | Promise<T>): Promise<T> {
     return this.enqueue(async () => {
+      const target = typeof docPath === 'function' ? docPath() : docPath;
       const notes = await this.load();
-      const sources = structuredClone(notes.get(docPath) ?? []);
+      const sources = structuredClone(notes.get(target) ?? []);
       const result = await edit(sources);
-      await this.save(docPath, sources);
-      if (sources.length > 0) notes.set(docPath, sources);
-      else notes.delete(docPath);
-      this.emit(docPath);
+      await this.save(target, sources);
+      if (sources.length > 0) notes.set(target, sources);
+      else notes.delete(target);
+      this.emit(target);
       return result;
     });
+  }
+
+  private moved(path: string, since: number): string {
+    return this.moves.slice(since).reduce((at, move) => move(at), path);
   }
 
   private enqueue<T>(run: () => Promise<T>): Promise<T> {

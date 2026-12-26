@@ -4,8 +4,10 @@ import { createLineSplitter } from '../../core/lines';
 import {
   HttpClientError,
   classifyHttpError,
+  classifyJsonError,
   classifyNodeNetworkError,
   collectSecrets,
+  extractJsonErrorMessage,
   httpRequest,
   httpStream,
   resolveApiKey,
@@ -165,11 +167,12 @@ export const ollamaProvider: C.SubscriptionProvider = {
         ];
       }
 
-      if (typeof obj.error === 'string' && obj.error.length > 0) {
+      const errMsg = extractJsonErrorMessage(obj);
+      if (errMsg !== null) {
         return [
           {
             type: 'error',
-            error: classifyError('ollama', { code: null, signal: null, stderr: obj.error }, obj.error),
+            error: classifyJsonError('ollama', errMsg, secrets),
           },
         ];
       }

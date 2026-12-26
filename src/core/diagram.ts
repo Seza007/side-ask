@@ -126,7 +126,7 @@ export function disarmDiagram(source: string): string {
       return title ? `---\n${title}\n---\n` : '';
     })
     .replace(/%%\{[\s\S]*?(?:\}%%|$)/g, '')
-    .replace(/<\/?(?:img|image|svg|use|style|link|script|iframe|object|embed|video|audio|source)\b[^>]*>?/gi, '')
+    .replace(/[\s\S]*/, withoutTags)
     .replace(/!\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
     .replace(ATTRIBUTE_LIST, (_, list: string | undefined) => {
       const kept = [...(list ?? '').matchAll(ATTRIBUTE)].filter(([, name]) => ATTRIBUTES.test(name!)).map(([, name, value]) => `${name}: ${value!.replace(/\\/g, '').trim()}`);
@@ -137,6 +137,20 @@ export function disarmDiagram(source: string): string {
       const safe = parts.filter((part) => !action?.test(part) && !(/^\s*(?:classDef|style|linkStyle)\s/.test(part) && /url\s*\(|@import/i.test(part)));
       return safe.length === parts.length ? [line] : safe.length > 0 ? [safe.join(';')] : [];
     }).join('\n');
+}
+
+const UNSAFE_TAG = /<\/?(?:img|image|svg|use|style|link|script|iframe|object|embed|video|audio|source|foreignObject|animate\w*|set|base|meta|form|input|template|math)\b(?:"[^"]*"|'[^']*'|[^>"'])*>?/gi;
+/** Other tags, such as `<b>` and `<br>`, format a label. Their attributes could run a script or open an address. */
+const TAG_WITH_ATTRIBUTES = /<([a-z][\w-]*)(?=[^<>]*?[\s/][\w:-]+\s*=)(?:"[^"]*"|'[^']*'|[^>"'])*>?/gi;
+
+function withoutTags(source: string): string {
+  let text = source;
+  // Again until nothing is left, because taking one out can put another one together.
+  for (let before = ''; before !== text;) {
+    before = text;
+    text = text.replace(UNSAFE_TAG, '').replace(TAG_WITH_ATTRIBUTES, '<$1>');
+  }
+  return text;
 }
 
 /** Several statements can share a line. A semicolon in quotes does not separate any. */
@@ -167,8 +181,8 @@ export function dressDiagram(source: string): string {
   const free = Object.keys(HUES);
   const missing = [...used].filter((name) => !defined.has(name)).map((name) => {
     // A class that says what something is, but not how it looks, gets a colour of its own.
-    const hue = HUES[name] ? name : free.find((one) => !used.has(one)) ?? 'blue';
-    if (!HUES[name]) free.splice(free.indexOf(hue), 1);
+    const hue = Object.hasOwn(HUES, name) ? name : free.find((one) => !used.has(one)) ?? 'blue';
+    if (!Object.hasOwn(HUES, name)) free.splice(free.indexOf(hue), 1);
     return `  classDef ${name} ${lookOf(hue)}`;
   });
   return [text, ...missing].join('\n');
@@ -192,7 +206,8 @@ const escaped = (marks: string): string => marks.replace(/[()[\]{}]/g, '\\$&');
  * `A[UPF (data)]` is an error, and `A["UPF (data)"]` is not. Only for a source that cannot be drawn.
  */
 export function repairDiagram(source: string): string {
-  let text = source.replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/[ \t]*(?:→|⟶)[ \t]*/g, ' --> ')
+  // \u0001 marks labels below, so none may come from outside.
+  let text = source.replaceAll('\u0001', '').replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/[ \t]*(?:→|⟶)[ \t]*/g, ' --> ')
     // A space before the class of a node.
     .replace(/([\])}"\w])[ \t]+:::[ \t]*(?=\w)/g, '$1:::');
   if (!IS_FLOWCHART.test(firstLine(text))) return text;

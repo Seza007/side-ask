@@ -7,6 +7,8 @@ import { redact } from '../core/errors';
 import { takeFind } from '../core/find';
 import { hashText, newId, newNonce } from '../core/ids';
 import { locate } from '../core/locate';
+import { moveLinks, moveRefs, renaming } from '../core/moves';
+import type { Move } from '../core/moves';
 import { pickPassages } from '../core/passages';
 import type { Picked } from '../core/passages';
 import { buildRequest } from '../core/prompt';
@@ -214,7 +216,8 @@ export class ChatController {
       this.contexts.delete(id);
       this.cutFiles.delete(id);
       this.unsaved.delete(id);
-      for (const ref of this.drafts.get(id)?.attachments ?? []) this.bytes.delete(ref.id);
+      // Those of the messages are still here if they could not be written.
+      for (const ref of [this.drafts.get(id), ...thread?.messages ?? []].flatMap((part) => part?.attachments ?? [])) this.bytes.delete(ref.id);
       this.drafts.delete(id);
       this.ended.delete(id);
     } catch (e) {
@@ -277,6 +280,7 @@ export class ChatController {
     const { tab } = thread;
     const draft = this.drafts.get(id);
     const since = this.moves.length;
+    const files = new Map<string, Uint8Array>();                     // go with the draft, and only undoing brings them back
     delete thread.tab;
     if (thread.messages.length > 0) {
       if (tab !== undefined) this.save(thread);
@@ -284,6 +288,11 @@ export class ChatController {
     } else {
       this.threads.delete(id);
       this.drafts.delete(id);
+      for (const ref of draft?.attachments ?? []) {
+        const bytes = this.bytes.get(ref.id);
+        if (bytes) files.set(ref.id, bytes);
+        this.bytes.delete(ref.id);
+      }
       this.emit({ type: 'deleted', threadId: id, docPath: thread.docPath });
     }
     return () => {
@@ -295,6 +304,7 @@ export class ChatController {
         }
         this.threads.set(id, thread);
         if (draft) this.drafts.set(id, draft);
+        for (const [fileId, bytes] of files) this.bytes.set(fileId, bytes);
       }
       if (tab === undefined || thread.tab !== undefined) return;
       thread.tab = tab;                 // where it was before
@@ -871,10 +881,7 @@ export class ChatController {
   /** `from` is a note or a folder. */
   renameDoc(from: string, to: string): void {
     if (from === '' || from === to) return;
-    const move = (path: string): string => {
-      if (path === from) return to;
-      return path.startsWith(from + '/') ? to + path.slice(from.length) : path;
-    };
+    const move = renaming(from, to);
     this.moves.push(move);
 
     for (const run of this.runs.values()) {
@@ -1038,21 +1045,9 @@ function cite(text: string, doc: C.DocSnapshot, sources: LoadedSource[] | undefi
 }
 
 /** True if one of them was about a note that moved. */
-function moveRefs(refs: { docPath: string }[] | undefined, move: (path: string) => string): boolean {
-  let isChanged = false;
-  for (const ref of refs ?? []) {
-    const path = move(ref.docPath);
-    isChanged ||= path !== ref.docPath;
-    ref.docPath = path;
-  }
-  return isChanged;
-}
-
-function moveThread(thread: C.Thread, move: (path: string) => string): boolean {
-  for (const { sources = [], citations = [] } of thread.messages) {
-    for (const source of [...sources, ...citations.flatMap(({ source: cited }) => cited ?? [])]) if (source.kind === 'note') source.ref = move(source.ref);
-  }
-  return moveRefs([thread, ...thread.messages.flatMap(({ quotes = [], citations = [] }) => [...quotes, ...citations])], move);
+function moveThread(thread: C.Thread, move: Move): boolean {
+  const isMoved = moveRefs([thread], move);
+  return moveLinks(thread, move) || isMoved;
 }
 
 function failure(code: C.ErrorCode, message: string, fix: C.SideAskError['fix'], detail?: string): Result {

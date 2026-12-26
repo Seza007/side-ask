@@ -1,4 +1,5 @@
 import { estimateTokens } from './context';
+import { composeWithMap } from './fold';
 
 /**
  * A long file does not fit into a request, or costs too much of the limit of the user. So the request gets
@@ -26,7 +27,8 @@ interface Chunk { source: number; index: number; text: string; where: string; to
 /** Words without their most common endings, so that "filters" finds "filter". Scripts without spaces give pairs of characters. */
 export function wordsOf(text: string): string[] {
   const words: string[] = [];
-  for (const [run] of text.toLowerCase().normalize('NFKC').matchAll(/[\p{L}\p{N}]+/gu)) {
+  // Keep combining marks attached so accented or Indic words stay a single token.
+  for (const [run] of text.toLowerCase().normalize('NFKC').matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)) {
     if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(run)) {
       const chars = [...run];
       if (chars.length === 1) words.push(run);
@@ -111,13 +113,16 @@ function spread<T>(list: T[]): T[] {
 }
 
 /** For comparing a quote with a text. `at` tells where each character comes from. */
-function plainOf(text: string): { plain: string; at: number[] } {
+function plainOf(text: string): { plain: string; at: number[]; endAt?: number[] } {
+  const nfc = composeWithMap(text);
+  const src = nfc ? nfc.text : text;
   let plain = '';
   const at: number[] = [];
-  for (let n = 0; n < text.length; n++) {
-    let ch = text[n]!;
+  const endAt: number[] | undefined = nfc ? [] : undefined;
+  for (let n = 0; n < src.length; n++) {
+    let ch = src[n]!;
     if (/[*_`~\\]/.test(ch)) continue;
-    if (ch === '-' && text[n + 1] === '\n') { n++; continue; }      // a word that is divided at the end of a line
+    if (ch === '-' && src[n + 1] === '\n') { n++; continue; }      // a word that is divided at the end of a line
     if (/\s/.test(ch)) {
       if (plain.endsWith(' ')) continue;
       ch = ' ';
@@ -125,23 +130,30 @@ function plainOf(text: string): { plain: string; at: number[] } {
     else if (/[‘’]/.test(ch)) ch = "'";
     else if (/[–—‐‑]/.test(ch)) ch = '-';
     else ch = ch.toLowerCase();
-    for (const _ of ch) at.push(n);
+    const from = nfc ? nfc.starts[n]! : n;
+    const to = nfc ? nfc.ends[n]! : n + 1;
+    // Push per UTF-16 code unit so `at` stays aligned with `plain.indexOf`.
+    for (let k = 0; k < ch.length; k++) {
+      at.push(from);
+      if (endAt) endAt.push(to);
+    }
     plain += ch;
   }
-  return { plain, at };
+  return { plain, at, ...(endAt && { endAt }) };
 }
 
 const AROUND = 280;
 
 /** Finds a quote in a text that has no lines to go by, with what stands around it. Null if it is not there. */
 export function findQuote(text: string, quote: string): { passage: string; place?: string } | null {
-  const { plain, at } = plainOf(text);
+  const { plain, at, endAt } = plainOf(text);
   // Of "first … last", the longest part has to be there.
   const wanted = plainOf(quote).plain.split(/…|\.{3}/).map((part) => part.trim()).sort((a, b) => b.length - a.length)[0] ?? '';
   const start = wanted.length < 3 ? -1 : plain.indexOf(wanted);
   if (start < 0) return null;
   const from = at[start]!;
-  const to = at[start + wanted.length - 1]! + 1;
+  const last = start + wanted.length - 1;
+  const to = endAt ? endAt[last]! : at[last]! + 1;
   const isPage = (line: string): boolean => PAGE_RE.test(line.trim());
   // Whole paragraphs, as long as they are short.
   const before = text.slice(Math.max(0, from - AROUND), from);

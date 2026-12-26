@@ -25,7 +25,7 @@ You need at least one of the CLIs under [Supported subscriptions](#supported-sub
 - **Side questions in tabs** — open as many as you like for a note with **+**, or with Ctrl/Cmd+Enter in the question box. Up to three CLI answers run at the same time, each in a process of its own. More wait their turn. Tabs with a question survive a restart. Text that was not sent does not. Closing one keeps its answer in **All side questions**, a searchable list grouped by note.
 - **Skills** — type `/` in the question box to use up to three skills in a question. A skill is a set of instructions for the answer. Five are built in. Your own come from a folder of the vault, and from the skills of Claude Code, its plugins, Codex, and `~/.agents` on this computer. Side-Ask reads their text only. It runs no scripts.
 - **Pictures and files** — paste them into the question box, drop them on it, or use the paperclip button. See [Pictures and files](#pictures-and-files).
-- **Artifacts** — live slides, documents and interactive pages, made from a note, a PDF or an answer with any model, and edited in a pane. See [Artifacts](#artifacts).
+- **Studio** — live slides, documents and interactive pages, made from a topic, a note, a PDF or an answer with any model, and edited in a full tab of their own. See [Studio](#studio).
 - **Notes on answers** — select text in an answer to highlight it, write a note on it, or ask about it. Notes stay private until you ask about them.
 - **Sources and web search** — give a note its own sources: web pages, other notes, PDFs and files. Let a model find them on the web. Answers cite them as `S1`, `S2`. See [Sources and web search](#sources-and-web-search).
 - **More tools for a side question** — edit the last question and ask again, search, rename, delete, or save everything as a note.
@@ -119,7 +119,7 @@ All commands are registered without default hotkeys, so you can bind your own:
 12. **Stop response**
 13. **Sources of this note**
 14. **Make slides from this note**, **Make a document from this note**, **Make an interactive page from this note**
-15. **Open artifacts**
+15. **Open Studio**
 
 Editor context menu: **Ask about selection**, **Ask about selection in a new tab**, **Explain selection**, **Quote to Side-Ask**. Without a selection: **Show Side-Ask** or **Hide Side-Ask**.
 Reading view: a small floating button appears on selection.
@@ -132,7 +132,9 @@ Composer presets act on the current quotes, or on the section at the cursor:
 - Check the math
 - Summarize section
 
-## Artifacts
+## Studio
+
+Studio is the part of Side-Ask that makes things: slides, documents and interactive pages. It has a tab of its own, as wide as a note. Open it with **Open Studio** in the ribbon, in the header of every note (next to the button of Side-Ask), or in the command palette. Hold Ctrl/Cmd while you choose an artifact to open it in another tab.
 
 | Kind | Good for |
 |---|---|
@@ -140,20 +142,20 @@ Composer presets act on the current quotes, or on the section at the cursor:
 | Document | A summary, notes or a report |
 | Interactive page | Trying something out: sliders, drawings, quizzes, flash cards, small calculators |
 
-Use **Make slides**, **Make a document** or **Make an interactive page** from the command palette, the menu of a note, or **Make…** under an answer. Every model that can answer a side question can write them. The result opens in a pane of its own, in the main window or a pop-out window, and fills while the model works.
+The first page of Studio asks what you want to make, and lists everything that you and your agents made before. Write a topic, choose the kind and the model, and turn on what else should go in:
 
-The dialog also offers these, and they work for all three kinds:
+- **Use the note** or **Use the PDF** that is open, or choose another note. Of a long one, the parts that fit your instructions best are used.
+- **Its sources**, see [Sources and web search](#sources-and-web-search).
+- **Search the web first**. The pages found are added to the sources of the note.
+- **Save as PDF**, **Obsidian note** or **Web page**: a copy next to the note, see [Copies in your vault](#copies-in-your-vault).
 
-- **Use the note** or **Use the PDF** that is open. Of a long one, the parts that fit your instructions best are used.
-- **Use the sources of this note**, see [Sources and web search](#sources-and-web-search).
-- **Search the web for sources first**. The pages found are added to the sources of the note.
-- **Save a copy next to the note**, see [Copies in your vault](#copies-in-your-vault).
+You can also start from a note, with **Make slides**, **Make a document** or **Make an interactive page** in the command palette or the menu of the note, and from an answer, with **Make…** below it. Every model that can answer a side question can write them. The result opens in Studio, in the main window or a pop-out window, and fills while the model works.
 
 What you can do with an artifact:
 
-- **Edit** slides and documents by clicking on them. **Ask** at the top changes any artifact with the model that you chose. It knows the note and its sources, and can search first if you ask it to, for example "find sources on this and add a slide". A comment with **Send to Side-Ask** ticked does the same, and gets its answer under the comment.
+- **Change it with a model** in the field below it. Say what to change, or ask about it. The field shows the slide, the heading or the words that you are at, and sends that place along. The model next to it is the one for the next change, so one model can make a deck and a quicker one can edit it. The model knows the note and its sources, and can search first if you ask it to, for example "find sources on this and add a slide". A comment with **Send to Studio** ticked does the same, and gets its answer under the comment.
+- **Edit** slides and documents yourself by clicking on them. The editor follows the colours of your theme.
 - **Share → Export** saves slides as PDF, PowerPoint or a web page, and documents as Word too. The other entries under **Share** make the artifact visible to other people: on your network, or on a website after you sign in there.
-- **Open artifacts** (ribbon and command) lists everything that you and your agents made.
 
 **Interactive pages** are one file that runs by itself, with formulas drawn as in your notes. Side-Ask checks the script, opens the page out of sight, presses its first buttons, and has the model repair what fails. This needs Chrome, Chromium or Edge; without one, only the script is read. What could not be repaired is told in the answer. A page remembers what you did in it, such as the cards you know, on this computer. That usually lasts over a restart, but not if the editor has to use another port.
 
@@ -165,18 +167,18 @@ The editor is [Open Artifacts](https://github.com/openartifactsai/open-artifacts
 
 An artifact lives in the editor, outside of your vault. A copy is an ordinary file in the folder of the note that it was made from.
 
-- Tick **Save a copy next to the note** when you make one. Slides are saved as a PDF, a document as an Obsidian note, and a page as one `.html` file that opens in every browser. The copy is written when the model is done, and again after every change that a model makes.
-- The button **Save next to the note** in the header of the pane saves what is there now, also what you typed yourself. It also offers PowerPoint, Word, PDF and web page. **Save again after every change** in the same menu turns the automatic copy on or off.
+- Turn on **Save as …** when you make one. Slides are saved as a PDF, a document as an Obsidian note, and a page as one `.html` file that opens in every browser. The copy is written when the model is done, and again after every change that a model makes.
+- The button **Save next to the note** in the header of the tab saves what is there now, also what you typed yourself. It also offers PowerPoint, Word, PDF and web page. **Save again after every change** in the same menu turns the automatic copy on or off.
 - Side-Ask never writes over your work. If you have changed a copy, or if a file with that name exists, the new copy gets a number behind its name. You can move and rename a copy, and it is still found.
 - Pictures of a document go where Obsidian puts your attachments.
 - For an artifact that an agent made, the note that you used last counts.
 
 ### Your agents have the same tool
 
-Under **Settings → Side-Ask → Artifacts**, choose an agent and copy its command: Claude Code, Codex, Antigravity, Command Code, Gemini CLI, OpenCode, or the entry for Cursor and any other agent that takes MCP servers. The agent then has the `Artifact` tool, and what it makes opens in Obsidian by itself.
+Under **Settings → Side-Ask → Studio**, choose an agent and copy its command: Claude Code, Codex, Antigravity, Command Code, Gemini CLI, OpenCode, or the entry for Cursor and any other agent that takes MCP servers. The agent then has the `Artifact` tool, and what it makes opens in Obsidian by itself.
 
 - Start a new session of the agent after that. Each session runs its own small server of about 100 MB.
-- A comment on the page of such an agent reaches it with its next use of the tool. To let a model in Obsidian do it at once, choose a model in the header of the pane. It then takes over.
+- A comment on the page of such an agent reaches it with its next use of the tool. To let a model in Obsidian do it at once, ask in the field below it. The model there then takes over.
 - Claude Code, Codex and Antigravity put the files in `artifacts/` of the folder they work in, and Git ignores that folder. Command Code and OpenCode use `~/OpenArtifacts`. To have all of them use `~/OpenArtifacts`, run `node ~/.local/share/side-ask/open-artifacts/launch.mjs config set artifactsLocation home` in a terminal (Linux path).
 
 ## Security & privacy
@@ -237,11 +239,11 @@ node scripts/install.mjs --vault <path>   # copies the last build, so run `npm r
 
 After installing, reload Obsidian, enable **Side-Ask**, and click **Detect local CLIs** in Side-Ask settings.
 
-## Out of scope for v1
+## Not possible yet
 
-- Text of the open PDF as context (selections can be quoted, and a PDF can be attached to a question)
+- The text of the open PDF as context of a side question (selections can be quoted, a PDF can be attached to a question, and Studio can use one)
 - Pictures inside a note or a PDF (paste them into the question box instead)
-- Codex `app-server` token streaming (block-level streaming only)
-- Embeddings / semantic retrieval
-- OpenCode effort mapping (use manual `provider/model#variant` models)
+- Answers of Codex word by word (they come in blocks)
+- Search by meaning over the whole vault
+- OpenCode effort levels (use a manual model `provider/model#variant`)
 - Mobile

@@ -3,6 +3,8 @@ import { finderCandidates, finderRequest, fits, MAX_FOUND, readLinks } from '../
 import type { LoadedSource } from '../chat/controller';
 import type * as C from '../contracts';
 import { decodeText } from '../core/attachments';
+import { renaming } from '../core/moves';
+import type { Move } from '../core/moves';
 import type { SourceStore } from '../store/sources';
 import { readFile, readPdf } from '../ui/attach';
 import { FetchError, toUrl } from './fetch';
@@ -33,6 +35,7 @@ const FIND_MS = 240_000;
 /** Adds, finds and reads the sources of the notes. A job goes on when the list or the panel is closed. */
 export class SourceShelf {
   private readonly jobs = new Map<string, ShelfJob[]>();
+  private readonly moves: Move[] = [];          // every rename, for jobs that started before it
   private readonly listeners = new Set<(docPath: string) => void>();
   private readonly lifetime = new AbortController();
   /** The text of files in the vault that are slow to read. */
@@ -65,6 +68,27 @@ export class SourceShelf {
     this.lifetime.abort();
   }
 
+  /** `from` is a note or a folder. */
+  renameDoc(from: string, to: string): void {
+    if (from === '' || from === to) return;
+    const move = renaming(from, to);
+    this.moves.push(move);
+    for (const [docPath, jobs] of [...this.jobs]) {
+      const target = move(docPath);
+      if (target === docPath) continue;
+      this.jobs.delete(docPath);
+      this.jobs.set(target, [...this.jobs.get(target) ?? [], ...jobs]);
+      this.emit(docPath);
+      this.emit(target);
+    }
+    for (const [path, entry] of [...this.texts]) {
+      const target = move(path);
+      if (target === path) continue;
+      this.texts.delete(path);
+      this.texts.set(target, entry);
+    }
+  }
+
   /** True if somebody could search. */
   canFind(): boolean {
     return finderCandidates(this.deps.settings(), undefined, this.deps.canSearch).length > 0;
@@ -89,6 +113,7 @@ export class SourceShelf {
 
   /** The text of a note, a PDF or another file in the vault. Null if it is gone. */
   async readNote(path: string): Promise<string | null> {
+    const since = this.moves.length;
     const { vault } = this.deps.app;
     const file = vault.getFileByPath(path);
     if (!file) return null;
@@ -97,7 +122,7 @@ export class SourceShelf {
     if (known?.mtime === file.stat.mtime) return known.text;
     const bytes = new Uint8Array(await vault.readBinary(file));
     const text = file.extension.toLowerCase() === 'pdf' ? await readPdf(file.name, bytes) : decodeText(bytes);
-    if (text) this.texts.set(path, { mtime: file.stat.mtime, text });
+    if (text) this.texts.set(this.moved(path, since), { mtime: file.stat.mtime, text });
     return text;
   }
 
@@ -108,25 +133,30 @@ export class SourceShelf {
     const url = toUrl(link);
     if (!url) return Promise.reject(new SourceError('This is not a link to a web page.'));
     if (this.has(docPath, 'link', url)) return Promise.reject(new SourceError('This page is a source of this note already.'));
-    return this.run(docPath, `Reading ${new URL(url).hostname}…`, async (signal) => {
+    return this.run(docPath, `Reading ${new URL(url).hostname}…`, async (signal, _, at) => {
       const page = await this.read(url, { signal, allowPrivate: true });
-      return this.keep(docPath, { kind: 'link', name: page.title, ref: page.url }, page.text);
+      return this.keep(at(), { kind: 'link', name: page.title, ref: page.url }, page.text, signal);
     });
   }
 
   addNote(docPath: string, file: TFile): Promise<C.NoteSource> {
-    return this.run(docPath, `Reading ${file.name}…`, async () => {
-      const text = await this.readNote(file.path);
+    const since = this.moves.length;
+    const ref = file.path;
+    const name = file.extension.toLowerCase() === 'md' ? file.basename : file.name;
+    return this.run(docPath, `Reading ${file.name}…`, async (signal, _, at) => {
+      const text = await this.readNote(ref);
+      signal.throwIfAborted();
       if (!text?.trim()) throw new SourceError(`“${file.name}” has no text that Side-Ask can read.`);
-      return this.keep(docPath, { kind: 'note', name: file.extension.toLowerCase() === 'md' ? file.basename : file.name, ref: file.path }, null);
+      return this.keep(at(), { kind: 'note', name, ref: this.moved(ref, since) }, null, signal);
     });
   }
 
   addFile(docPath: string, file: File): Promise<C.NoteSource> {
-    return this.run(docPath, `Reading ${file.name}…`, async () => {
+    return this.run(docPath, `Reading ${file.name}…`, async (signal, _, at) => {
       const read = await readFile(file);
+      signal.throwIfAborted();
       if (read.file.kind !== 'text') throw new SourceError(`“${read.file.name}” is a picture. Attach it to a question instead.`);
-      return this.keep(docPath, { kind: 'file', name: read.file.name, ref: '' }, new TextDecoder().decode(read.bytes));
+      return this.keep(at(), { kind: 'file', name: read.file.name, ref: '' }, new TextDecoder().decode(read.bytes), signal);
     });
   }
 
@@ -137,15 +167,15 @@ export class SourceShelf {
   find(docPath: string, wanted: string, chosen?: C.ModelRef): Promise<C.NoteSource[]> {
     const candidates = finderCandidates(this.deps.settings(), chosen, this.deps.canSearch).slice(0, MAX_FINDERS);
     if (candidates.length === 0) return Promise.reject(new SourceError('Searching needs a Claude, Codex or Antigravity subscription. You can still add links yourself.'));
-    return this.run(docPath, 'Searching the web…', async (signal, tell) => {
+    return this.run(docPath, 'Searching the web…', async (signal, tell, at) => {
       let last: unknown = null;
       for (const ref of candidates) {
         const who = this.deps.describe(ref);
         tell(`${who} is searching the web…`);
-        const known = this.known(docPath).filter(({ kind }) => kind === 'link').map((source) => source.ref);
+        const known = this.known(at()).filter(({ kind }) => kind === 'link').map((source) => source.ref);
         let answer = '';
         try {
-          const title = docPath.split('/').at(-1)!.replace(/\.\w+$/, '');
+          const title = at().split('/').at(-1)!.replace(/\.\w+$/, '');
           const limit = AbortSignal.any([signal, AbortSignal.timeout(FIND_MS)]);
           await this.deps.stream(ref, finderRequest(wanted, title, known, ref), limit, (delta) => { answer += delta; });
         } catch (e) {
@@ -169,14 +199,17 @@ export class SourceShelf {
         signal.throwIfAborted();
         const added: C.NoteSource[] = [];
         for (const page of pages) {
-          if (!page || added.length >= MAX_FOUND || !fits(`${page.title}\n${page.text}`, wanted) || this.has(docPath, 'link', page.url)) continue;
+          signal.throwIfAborted();
+          if (!page || added.length >= MAX_FOUND || !fits(`${page.title}\n${page.text}`, wanted) || this.has(at(), 'link', page.url)) continue;
           try {
-            added.push(await this.keep(docPath, { kind: 'link', name: page.title, ref: page.url, foundBy: who }, page.text));
+            added.push(await this.keep(at(), { kind: 'link', name: page.title, ref: page.url, foundBy: who }, page.text, signal));
           } catch (e) {
+            signal.throwIfAborted();
             if (added.length === 0) throw e;                         // no room
             break;
           }
         }
+        signal.throwIfAborted();
         if (added.length > 0) return added;
       }
       if (last instanceof Error) throw new SourceError(`The search failed. ${last.message}`);
@@ -207,28 +240,41 @@ export class SourceShelf {
     return this.known(docPath).some((source) => source.kind === kind && source.ref === ref);
   }
 
-  private keep(docPath: string, source: Pick<C.NoteSource, 'kind' | 'name' | 'ref' | 'foundBy'>, text: string | null): Promise<C.NoteSource> {
+  private keep(
+    docPath: string, source: Pick<C.NoteSource, 'kind' | 'name' | 'ref' | 'foundBy'>, text: string | null, signal: AbortSignal,
+  ): Promise<C.NoteSource> {
+    // Check before saving so stopping past the abortable read never adds the source.
+    signal.throwIfAborted();
     // The store's own messages are for the user.
     return this.deps.store.add(docPath, source, text === null ? null : text.replace(/\r\n?/g, '\n'));
   }
 
-  private async run<T>(docPath: string, text: string, work: (signal: AbortSignal, tell: (text: string) => void) => Promise<T>): Promise<T> {
+  private moved(path: string, since: number): string {
+    return this.moves.slice(since).reduce((at, move) => move(at), path);
+  }
+
+  private async run<T>(
+    docPath: string, text: string, work: (signal: AbortSignal, tell: (text: string) => void, at: () => string) => Promise<T>,
+  ): Promise<T> {
     const abort = new AbortController();
+    const since = this.moves.length;
+    const at = (): string => this.moved(docPath, since);
     const job: ShelfJob = { text, stop: () => abort.abort() };
     this.jobs.set(docPath, [...this.jobs.get(docPath) ?? [], job]);
     this.emit(docPath);
     try {
       return await work(AbortSignal.any([abort.signal, this.lifetime.signal]), (next) => {
         job.text = next;
-        this.emit(docPath);
-      });
+        this.emit(at());
+      }, at);
     } catch (e) {
       throw abort.signal.aborted ? new SourceError('Stopped.') : e;
     } finally {
-      const rest = this.jobs.get(docPath)!.filter((other) => other !== job);
-      if (rest.length > 0) this.jobs.set(docPath, rest);
-      else this.jobs.delete(docPath);
-      this.emit(docPath);
+      const current = at();
+      const rest = (this.jobs.get(current) ?? []).filter((other) => other !== job);
+      if (rest.length > 0) this.jobs.set(current, rest);
+      else this.jobs.delete(current);
+      this.emit(current);
     }
   }
 

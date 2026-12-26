@@ -3,7 +3,8 @@ import path from 'node:path';
 import { newNonce } from '../core/ids';
 import { BlockReader } from './blocks';
 import type { Block } from './blocks';
-import { diffBlocks, docSystem, fromDocMarkdown, reviseDocSystem, splitBlocks, toDocMarkdown } from './docs';
+import { alignBlocks, diffBlocks, docSystem, foldStep, fromDocMarkdown, listKindName, reviseDocSystem, splitBlocks, toDocMarkdown } from './docs';
+import type { BlockShape, BlockSpan } from './docs';
 import { applyEdits, findPage, isWholePage, joinPage, lintPage, PAGE, pageFile, pageSource, pageSystem, rawFormula, revisePageSystem, unfinishedPage } from './page';
 import type { Edit } from './page';
 import { cleanSlide, CSS, DECK, deckSystem, firstCss, jsonFile, newIndex, parseOutline, readChange, reviseSystem, slidePath, slug } from './slides';
@@ -288,7 +289,7 @@ export class Maker {
     const code = newNonce();
     const doc = await this.act(url, 'read', { call: {} });
     const files = doc.files as { id: string; name: string }[];
-    const tab = files.find(({ name }) => input.context?.includes(`Tab "${name}"`)) ?? files[0];
+    const tab = findTab(files, input.context) ?? files[0];
     if (!tab) throw new Error('The document has no text yet.');
     const node = { object: 'node', id: tab.id };
     const { markdown } = await this.act(url, 'read', { call: { ref: node, payload: { kind: 'markdown' } } }) as { markdown: string };
@@ -296,7 +297,8 @@ export class Maker {
     const ids = topBlocks(outline.xml);
     const blocks = splitBlocks(markdown);
     // The text as it is cut here must be the blocks of the document, or a change would hit the wrong one.
-    if (ids.length !== blocks.length) throw new Error('This document has a structure that cannot be changed here yet. Ask Claude Code or another agent with the Artifact tool.');
+    const spans = alignBlocks(blocks, ids);
+    if (!spans) throw new Error('This document has a structure that cannot be changed here yet. Ask Claude Code or another agent with the Artifact tool.');
     const parts = toParts(blocks);
     const user = [
       ...parts.map(({ from, to }, n) => `<part number="${n + 1}">\n${fromDocMarkdown(blocks.slice(from, to).join('\n\n'))}\n</part>`),
@@ -305,10 +307,9 @@ export class Maker {
 
     let say = '';
     const edits: { at: number; ops: Record<string, unknown>[] }[] = [];
-    const target = (n: number): Record<string, unknown> => ({ kind: 'blocks', ids: [ids[n]!.id] });
     const inserts = (text: string, at: number): Record<string, unknown>[] => {
       const source = { markdown: text };
-      return [at <= 0 ? { op: 'insert', target: { kind: 'root' }, side: 'start', source } : { op: 'insert', target: target(at - 1), side: 'after', source }];
+      return [at <= 0 ? { op: 'insert', target: { kind: 'root' }, side: 'start', source } : { op: 'insert', target: { kind: 'blocks', ids: [ids[spans[at - 1]!.to - 1]!.id] }, side: 'after', source }];
     };
     const result = await this.round({ system: reviseDocSystem(code), user }, code, async ({ name, arg, body }) => {
       if (name === 'say') { say = body.trim(); return; }
@@ -316,11 +317,16 @@ export class Maker {
       const part = parts[number - 1];
       if (name === 'after' && number >= 0 && number <= parts.length) {
         const at = part?.to ?? 0;
-        edits.push({ at, ops: inserts(toDocMarkdown(body), at) });
+        const text = toDocMarkdown(body, undefined, markdown);
+        if (text) edits.push({ at, ops: inserts(text, at) });
       } else if (name === 'remove' && part) {
-        edits.push({ at: part.from, ops: ids.slice(part.from, part.to).map(({ id, hash }) => ({ op: 'delete', target: { kind: 'blocks', ids: [id] }, ifHash: hash })) });
+        const from = spans[part.from]!.from;
+        const to = spans[part.to - 1]!.to;
+        edits.push({ at: part.from, ops: ids.slice(from, to).map(({ id, hash }) => ({ op: 'delete', target: { kind: 'blocks', ids: [id] }, ifHash: hash })) });
       } else if (name === 'part' && part) {
-        edits.push({ at: part.from, ops: this.partOps(blocks.slice(part.from, part.to), splitBlocks(toDocMarkdown(body)), part.from, ids, inserts) });
+        const after = splitBlocks(toDocMarkdown(body, undefined, markdown));
+        // An answer without text is a slip of the model. To take a part out it has to say so.
+        if (after.length > 0) edits.push({ at: part.from, ops: this.partOps(blocks.slice(part.from, part.to), after, part.from, ids, spans, inserts) });
       }
     }, (current) => {
       if (current && current.name !== 'say') this.deps.onStep({ step: 'writing', what: `part ${current.arg}`, done: edits.length, total: parts.length });
@@ -339,7 +345,7 @@ export class Maker {
     return { say, problems: (await this.check(url)).filter(({ level }) => level === 'error').map(({ text }) => text), changed: true };
   }
 
-  private partOps(before: string[], after: string[], from: number, ids: { id: string; hash: string }[], inserts: (text: string, at: number) => Record<string, unknown>[]): Record<string, unknown>[] {
+  private partOps(before: string[], after: string[], from: number, ids: { id: string; hash: string }[], spans: readonly BlockSpan[], inserts: (text: string, at: number) => Record<string, unknown>[]): Record<string, unknown>[] {
     const ops: Record<string, unknown>[] = [];
     let anchor = from;                                     // the next text goes after the block before this one
     let texts: string[] = [];
@@ -354,7 +360,10 @@ export class Maker {
       else {
         // New text stands before an old block that stays, and after one that goes: the anchor must not go first.
         if (edit.kind === 'keep') flush();
-        else deletes.push({ op: 'delete', target: { kind: 'blocks', ids: [ids[from + edit.from]!.id] }, ifHash: ids[from + edit.from]!.hash });
+        else {
+          const span = spans[from + edit.from]!;
+          for (let at = span.from; at < span.to; at++) deletes.push({ op: 'delete', target: { kind: 'blocks', ids: [ids[at]!.id] }, ifHash: ids[at]!.hash });
+        }
         anchor = from + edit.from + 1;
       }
     }
@@ -685,24 +694,113 @@ function lastSection(text: string): number {
   for (const line of text.split('\n')) {
     const mark = /^\s*(`{3,}|~{3,}|\$\$)/.exec(line)?.[1];
     if (mark && !(mark === '$$' && /\$\$.*\$\$/.test(line))) fence = fence ? (line.trim().startsWith(fence) ? '' : fence) : mark;
-    folded += (line.match(/<details\b/g)?.length ?? 0) - (line.match(/<\/details>/g)?.length ?? 0);
+    folded += foldStep(line, folded);
     if (!fence && folded <= 0 && /^#{1,3}\s/.test(line) && at > 0) last = at;
     at += line.length + 1;
   }
   return last;
 }
 
+/** The tab that the context speaks of: by its id in brackets (also a short one), then by its name, longest first. The rest may be text of the document. */
+function findTab(files: readonly { id: string; name: string }[], context = ''): { id: string; name: string } | undefined {
+  const tokens = [...context.matchAll(/\(\s*tab[ \t]+([\w-]+)(?=[;)\s])/gi)].map((match) => match[1]!);
+  if (tokens.length > 0) {
+    const exact = files.find(({ id }) => tokens.some((token) => token.toLowerCase() === id.toLowerCase()));
+    if (exact) return exact;
+    const byId = files.filter(({ id }) => tokens.some((token) => token.length >= 4 && id.toLowerCase().startsWith(token.toLowerCase())));
+    if (byId.length === 1) return byId[0];
+  }
+  return files.filter(({ name }) => context.includes(`Tab "${name.replace(/\s+/g, ' ').trim()}"`)).sort((a, b) => b.name.length - a.name.length)[0];
+}
+
+interface OutlineBlock extends BlockShape { id: string; hash: string }
+
 /** The blocks at the top of a tab, from its outline. */
-function topBlocks(xml: string): { id: string; hash: string }[] {
-  const blocks: { id: string; hash: string }[] = [];
+export function topBlocks(xml: string): OutlineBlock[] {
+  const blocks: OutlineBlock[] = [];
+  let current: { tag: string; attrs: Record<string, string>; text: string; loose: boolean; nested: boolean } | null = null;
   let depth = 0;
-  for (const [tag, close, name, attributes, self] of xml.matchAll(/<(\/?)([A-Za-z][\w-]*)((?:\s+[\w-]+=(?:'[^']*'|"[^"]*"))*)\s*(\/?)>/g)) {
-    if (!tag || name === 'doc') continue;
-    if (close) { depth--; continue; }
-    if (depth === 0) blocks.push({ id: /\sid=['"]([^'"]+)/.exec(attributes!)?.[1] ?? '', hash: /\sh=['"]([^'"]+)/.exec(attributes!)?.[1] ?? '' });
-    if (!self) depth++;
+  let skip = 0;
+  let previous = 0;
+  const addText = (text: string): void => {
+    if (current) current.text += decodeXml(text);
+  };
+  const finish = (): void => {
+    if (!current) return;
+    const { tag, attrs, text, loose, nested } = current;
+    current = null;
+    // An empty paragraph is no block here, just as an empty heading is none for splitBlocks.
+    if (tag === 'paragraph' && !nested && !text.trim()) return;
+    blocks.push({ id: attrs.id ?? '', hash: attrs.h ?? '', kind: outlineKind(tag, attrs), text, loose: loose || attrs.suggest !== undefined });
+  };
+  for (const match of xml.matchAll(/<(\/?)([A-Za-z][\w-]*)((?:\s+[\w:-]+=(?:'[^']*'|"[^"]*"))*)\s*(\/?)>/g)) {
+    const index = match.index ?? 0;
+    if (index > previous) addText(xml.slice(previous, index));
+    previous = index + match[0].length;
+    const [, closing, name = '', attrText = '', self = ''] = match;
+    if (skip > 0) {
+      if (closing) skip--;
+      else if (!self) skip++;
+      continue;
+    }
+    if (!current) {
+      if (name === 'doc') continue;
+      if (name === 'suggestions') { if (!closing && !self) skip = 1; continue; }
+      if (closing) continue;
+      const attrs = parseAttrs(attrText);
+      if (self) {
+        if (name !== 'paragraph') blocks.push({ id: attrs.id ?? '', hash: attrs.h ?? '', kind: outlineKind(name, attrs), text: '', loose: false });
+        continue;
+      }
+      current = { tag: name, attrs, text: '', loose: false, nested: false };
+      depth = 1;
+      continue;
+    }
+    if (closing) {
+      if (depth === 1) {
+        finish();
+        depth = 0;
+      } else {
+        depth--;
+      }
+      continue;
+    }
+    if (self) {
+      if (name === 'hardBreak') current.text += ' ';
+      else if (name === 'gap') continue;
+      else { current.loose = true; current.nested = true; current.text += '\uFFFC'; }
+      continue;
+    }
+    depth++;
+    if (name === 'ins' || name === 'del' || name === 'fmt' || name === 'attr') current.loose = true;
+    else { current.loose = true; current.nested = true; }
   }
   return blocks;
+}
+
+function outlineKind(tag: string, attrs: Record<string, string>): string {
+  if (tag === 'paragraph') {
+    const level = Number(attrs.heading);
+    if (Number.isInteger(level) && level >= 1 && level <= 6) return `heading:${level}`;
+    return 'paragraph';
+  }
+  if (tag === 'list') return `list:${listKindName(attrs.kind)}`;
+  return tag;
+}
+
+function parseAttrs(text: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  for (const match of text.matchAll(/\s([\w:-]+)=(?:'([^']*)'|"([^"]*)")/g)) attrs[match[1]!] = decodeXml(match[2] ?? match[3] ?? '');
+  return attrs;
+}
+
+function decodeXml(text: string): string {
+  const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  return text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (whole: string, decimal?: string, hex?: string, name?: string) => {
+    if (decimal) { const code = Number(decimal); return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole; }
+    if (hex) { const code = Number.parseInt(hex, 16); return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole; }
+    return name ? named[name.toLowerCase()] ?? whole : whole;
+  });
 }
 
 /** Sections, as a reader sees them: a heading with what stands below it. */

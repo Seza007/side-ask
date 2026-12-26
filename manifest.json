@@ -1,7 +1,7 @@
 {
   "id": "side-ask",
   "name": "Side-Ask",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.11.4",
   "isDesktopOnly": true,
   "description": "Ask side questions about the active note using local AI CLI subscriptions and endpoints, with bidirectional quoting and model switching.",

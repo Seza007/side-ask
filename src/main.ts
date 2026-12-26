@@ -3,7 +3,7 @@ import path from 'node:path';
 import { normalizePath, parseYaml, Plugin, View } from 'obsidian';
 import type { WorkspaceLeaf, WorkspaceWindow } from 'obsidian';
 import { ChatController, describeModel } from './chat/controller';
-import { ARTIFACT_VIEW_TYPE } from './contracts';
+import { ARTIFACT_VIEW_TYPE, STUDIO } from './contracts';
 import type * as C from './contracts';
 import { estimateTokens } from './core/context';
 import { redact } from './core/errors';
@@ -142,8 +142,8 @@ export default class SideAskPlugin extends Plugin implements SideAskHost {
     try {
       const desk = this.addChild(new ArtifactDesk(this));
       this.registerView(ARTIFACT_VIEW_TYPE, (leaf) => new ArtifactView(leaf, desk));
-      this.addRibbonIcon(ARTIFACT_ICON, 'Open artifacts', () => {
-        desk.openLibrary(window).catch((e: unknown) => console.error('Side-Ask: could not open the slides and documents', e));
+      this.addRibbonIcon(ARTIFACT_ICON, `Open ${STUDIO}`, () => {
+        desk.openStudio(window).catch((e: unknown) => console.error('Side-Ask: could not open Studio', e));
       });
       this.desk = desk;
       // After the plugin was turned off and on, tabs in the background show the name of the type until they are loaded.
@@ -388,7 +388,11 @@ export default class SideAskPlugin extends Plugin implements SideAskHost {
       else if (event.type === 'done' && event.reason === 'cancelled') throw new Error('Stopped.');
       else if (event.type === 'done') cut = event.reason === 'truncated';
     }
-    if (failure) throw new Error(failure.message);
+    if (failure) {
+      // There is no place for details below the message, so a message that says nothing gets the reason behind it.
+      const reason = failure.code === 'unknown' ? failure.detail?.trim().split('\n')[0]?.slice(0, 200) : '';
+      throw new Error(reason ? `${failure.message} ${reason}` : failure.message);
+    }
     return { cut };
   }
 
@@ -442,6 +446,7 @@ export default class SideAskPlugin extends Plugin implements SideAskHost {
     this.controller.renameDoc(from, to);
     this.store.renameDoc(from, to)
       .catch((e: unknown) => console.error('Side-Ask: could not move the threads of a renamed note', e));
+    this.sources.renameDoc(from, to);
     this.sourceStore.renameDoc(from, to)
       .catch((e: unknown) => console.error('Side-Ask: could not move the sources of a renamed note', e));
     this.desk?.artifacts.renameDoc(from, to);

@@ -172,4 +172,58 @@ describe('locate', () => {
       locate('Photosynthesis converts solar photons into chemical energy in chloroplasts.', undefined, doc),
     ).toBeNull();
   });
+
+  it('matches NFC and NFD text in both directions with original offsets including combining marks', () => {
+    const nfdDoc = 'Intro line.\nUn cafe\u0301 noir et un re\u0301sume\u0301.\nOutro line.';
+    const nfcDoc = 'Intro line.\nUn café noir et un résumé.\nOutro line.';
+
+    // Hinted match: NFC query in NFD doc.
+    const h1 = locate('café noir et un résumé', { startLine: 2, endLine: 2 }, nfdDoc);
+    expect(h1).not.toBeNull();
+    expect(h1!.score).toBe(1);
+    expect(h1!.range).toEqual({ startLine: 2, endLine: 2 });
+    expect(nfdDoc.slice(h1!.from, h1!.to)).toBe('cafe\u0301 noir et un re\u0301sume\u0301');
+
+    // Hinted match: NFD query in NFC doc.
+    const h2 = locate('cafe\u0301 noir et un re\u0301sume\u0301', { startLine: 2, endLine: 2 }, nfcDoc);
+    expect(h2).not.toBeNull();
+    expect(h2!.score).toBe(1);
+    expect(h2!.range).toEqual({ startLine: 2, endLine: 2 });
+    expect(nfcDoc.slice(h2!.from, h2!.to)).toBe('café noir et un résumé');
+
+    // Unhinted normalized search in both directions.
+    const u1 = locate('résumé', undefined, nfdDoc);
+    expect(u1).not.toBeNull();
+    expect(u1!.range).toEqual({ startLine: 2, endLine: 2 });
+    expect(nfdDoc.slice(u1!.from, u1!.to)).toBe('re\u0301sume\u0301');
+
+    const u2 = locate('re\u0301sume\u0301', undefined, nfcDoc);
+    expect(u2).not.toBeNull();
+    expect(u2!.range).toEqual({ startLine: 2, endLine: 2 });
+    expect(nfcDoc.slice(u2!.from, u2!.to)).toBe('résumé');
+  });
+
+  it('keeps combining marks inside fuzzy-match tokens and trailing offsets', () => {
+    // Non-composing mark inside a word must not split it into two tokens.
+    const doc = [
+      'Header line.',
+      'This long paragraph introduces ab\u0301c def\u0301g hij\u0301k klm\u0301n opq\u0301r clearly with extra unrelated words trailing after it so only a sub-window matches the query.',
+    ].join('\n');
+
+    const res = locate('ab\u0301c def\u0301g hij\u0301k klm\u0301n changed', { startLine: 2, endLine: 2 }, doc);
+    expect(res).not.toBeNull();
+    expect(res!.range).toEqual({ startLine: 2, endLine: 2 });
+    expect(doc.slice(res!.from, res!.to)).toBe('ab\u0301c def\u0301g hij\u0301k klm\u0301n');
+
+    // Decomposed accented words match NFC query tokens during Dice relocation.
+    const nfdFuzzyDoc = 'The re\u0301sume\u0301 of the cafe\u0301 explains every e\u0301tape clearly for readers.';
+    const fuzzy = locate('The résumé of the café describes every étape clearly for readers.', undefined, nfdFuzzyDoc);
+    expect(fuzzy).not.toBeNull();
+    expect(fuzzy!.score).toBeGreaterThanOrEqual(0.6);
+    expect(nfdFuzzyDoc.slice(fuzzy!.from, fuzzy!.to)).toBe(nfdFuzzyDoc);
+
+    // Non-composing mark must not split a word into two tokens that falsely match split words.
+    const splitCheck = locate('ab c de f g h i j k', undefined, 'ab\u0301c de\u0301f gh\u0301i');
+    expect(splitCheck).toBeNull();
+  });
 });

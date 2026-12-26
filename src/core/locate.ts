@@ -1,4 +1,5 @@
 import type * as C from '../contracts';
+import { composeWithMap } from './fold';
 
 interface LineIndex {
   starts: number[];
@@ -19,6 +20,8 @@ interface TokenSpan {
 
 const STRIP_MARKS = new Set(['*', '_', '`', '~', '\\', '[', ']']);
 const MIN_DICE_SCORE = 0.6;
+// Keep combining marks attached so they do not split a word into two tokens.
+const TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu;
 
 function buildLineIndex(doc: string): LineIndex {
   const starts: number[] = [0];
@@ -84,7 +87,9 @@ function mapCodeUnit(ch: string): string {
   }
 }
 
-function normalizeWithMap(src: string): NormalizedMap {
+function normalizeWithMap(src: string, knownNfc = false): NormalizedMap {
+  const nfc = knownNfc ? null : composeWithMap(src);
+  const input = nfc ? nfc.text : src;
   const chars: string[] = [];
   const starts: number[] = [];
   const ends: number[] = [];
@@ -93,14 +98,16 @@ function normalizeWithMap(src: string): NormalizedMap {
   let pendingSpaceStart = -1;
   let pendingSpaceEnd = -1;
 
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i]!;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    const origStart = nfc ? nfc.starts[i]! : i;
+    const origEnd = nfc ? nfc.ends[i]! : i + 1;
 
     if (ch === '\n') {
       atLineStart = true;
       if (chars.length > 0) {
-        if (pendingSpaceStart === -1) pendingSpaceStart = i;
-        pendingSpaceEnd = i + 1;
+        if (pendingSpaceStart === -1) pendingSpaceStart = origStart;
+        pendingSpaceEnd = origEnd;
       }
       continue;
     }
@@ -108,16 +115,16 @@ function normalizeWithMap(src: string): NormalizedMap {
     if (atLineStart) {
       if (ch === ' ' || ch === '\t' || ch === '\r') {
         if (chars.length > 0) {
-          if (pendingSpaceStart === -1) pendingSpaceStart = i;
-          pendingSpaceEnd = i + 1;
+          if (pendingSpaceStart === -1) pendingSpaceStart = origStart;
+          pendingSpaceEnd = origEnd;
         }
         continue;
       }
       if (ch === '>') {
         continue;
       }
-      if (ch === '#' && isHeadingPrefix(src, i)) {
-        while (i + 1 < src.length && src[i + 1] === '#') i++;
+      if (ch === '#' && isHeadingPrefix(input, i)) {
+        while (i + 1 < input.length && input[i + 1] === '#') i++;
         continue;
       }
       atLineStart = false;
@@ -125,8 +132,8 @@ function normalizeWithMap(src: string): NormalizedMap {
 
     if (isWhitespace(ch)) {
       if (chars.length > 0) {
-        if (pendingSpaceStart === -1) pendingSpaceStart = i;
-        pendingSpaceEnd = i + 1;
+        if (pendingSpaceStart === -1) pendingSpaceStart = origStart;
+        pendingSpaceEnd = origEnd;
       }
       continue;
     }
@@ -146,8 +153,8 @@ function normalizeWithMap(src: string): NormalizedMap {
     const mapped = mapCodeUnit(ch);
     for (let j = 0; j < mapped.length; j++) {
       chars.push(mapped[j]!);
-      starts.push(i);
-      ends.push(i + 1);
+      starts.push(origStart);
+      ends.push(origEnd);
     }
   }
 
@@ -155,14 +162,14 @@ function normalizeWithMap(src: string): NormalizedMap {
 }
 
 function tokenizeNormalized(norm: string): string[] {
-  const matches = norm.match(/[\p{L}\p{N}]+/gu);
+  const matches = norm.match(TOKEN_RE);
   return matches ?? [];
 }
 
-function tokenizeWithOffsets(src: string, baseOffset: number): TokenSpan[] {
-  const mapped = normalizeWithMap(src);
+function tokenizeWithOffsets(src: string, baseOffset: number, knownNfc = false): TokenSpan[] {
+  const mapped = normalizeWithMap(src, knownNfc);
   const spans: TokenSpan[] = [];
-  const re = /[\p{L}\p{N}]+/gu;
+  const re = new RegExp(TOKEN_RE.source, TOKEN_RE.flags);
   let m: RegExpExecArray | null;
   while ((m = re.exec(mapped.norm)) !== null) {
     const startIdx = m.index;
@@ -236,6 +243,7 @@ function step1HintedMatch(
   hint: C.SourceRange,
   doc: string,
   lineIndex: LineIndex,
+  docIsNfc: boolean,
 ): C.LocateResult | null {
   const lineCount = lineIndex.starts.length;
   const rawStart = Math.min(hint.startLine, hint.endLine);
@@ -254,7 +262,7 @@ function step1HintedMatch(
   }
 
   if (normQuery.length > 0) {
-    const normHint = normalizeWithMap(hintSlice);
+    const normHint = normalizeWithMap(hintSlice, docIsNfc);
     const normIdx = normHint.norm.indexOf(normQuery);
     if (normIdx !== -1) {
       const from = hintFrom + normHint.starts[normIdx]!;
@@ -272,10 +280,11 @@ function step2NormalizedSearch(
   hint: C.SourceRange | undefined,
   doc: string,
   lineIndex: LineIndex,
+  docIsNfc: boolean,
 ): C.LocateResult | null {
   if (normQuery.length === 0) return null;
 
-  const normDoc = normalizeWithMap(doc);
+  const normDoc = normalizeWithMap(doc, docIsNfc);
   const lineCount = lineIndex.starts.length;
   const targetLine = hint ? clampLine(hint.startLine, lineCount) : undefined;
 
@@ -315,6 +324,7 @@ function step3SlidingWindow(
   hint: C.SourceRange | undefined,
   doc: string,
   lineIndex: LineIndex,
+  docIsNfc: boolean,
 ): C.LocateResult | null {
   const queryTokens = tokenizeNormalized(normQuery);
   if (queryTokens.length === 0) return null;
@@ -327,7 +337,7 @@ function step3SlidingWindow(
   const lineTokens: string[][] = new Array(lineCount);
   for (let i = 0; i < lineCount; i++) {
     const lineText = doc.slice(lineIndex.starts[i]!, lineIndex.ends[i]!);
-    lineTokens[i] = tokenizeNormalized(normalizeWithMap(lineText).norm);
+    lineTokens[i] = tokenizeNormalized(normalizeWithMap(lineText, docIsNfc).norm);
   }
 
   const queryLineCount = Math.max(1, text.trim().split('\n').length);
@@ -409,7 +419,7 @@ function step3SlidingWindow(
     if (lineInter < minLineInter) continue;
 
     const lineStart = lineIndex.starts[i]!;
-    const spans = tokenizeWithOffsets(doc.slice(lineStart, lineIndex.ends[i]!), lineStart);
+    const spans = tokenizeWithOffsets(doc.slice(lineStart, lineIndex.ends[i]!), lineStart, docIsNfc);
     const upperW = Math.min(spans.length, maxSubTokens);
 
     for (let sw = minSubTokens; sw <= upperW; sw++) {
@@ -449,14 +459,16 @@ export const locate: C.LocateFn = (text, hint, doc) => {
 
   const lineIndex = buildLineIndex(doc);
   const normQuery = normalizeWithMap(text).norm;
+  // Check NFC once for the whole doc so per-line normalization skips the check when already NFC.
+  const docIsNfc = doc.normalize('NFC') === doc;
 
   if (hint !== undefined) {
-    const hinted = step1HintedMatch(text, normQuery, hint, doc, lineIndex);
+    const hinted = step1HintedMatch(text, normQuery, hint, doc, lineIndex, docIsNfc);
     if (hinted !== null) return hinted;
   }
 
-  const exactNorm = step2NormalizedSearch(text, normQuery, hint, doc, lineIndex);
+  const exactNorm = step2NormalizedSearch(text, normQuery, hint, doc, lineIndex, docIsNfc);
   if (exactNorm !== null) return exactNorm;
 
-  return step3SlidingWindow(text, normQuery, hint, doc, lineIndex);
+  return step3SlidingWindow(text, normQuery, hint, doc, lineIndex, docIsNfc);
 };

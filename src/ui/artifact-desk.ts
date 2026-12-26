@@ -3,14 +3,14 @@ import { accessSync, constants, readdirSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { Component, FileSystemAdapter, Notice, View } from 'obsidian';
+import { Component, FileSystemAdapter, FuzzySuggestModal, Notice, View } from 'obsidian';
 import type { App, TFile, WorkspaceLeaf } from 'obsidian';
 import { COPY_FORMATS, docCopy, pageCopy, placePictures } from '../artifacts/copy';
 import type { CopyFormat } from '../artifacts/copy';
 import { Runtime } from '../artifacts/runtime';
 import { ArtifactService } from '../artifacts/service';
 import type { ArtifactInfo, ArtifactKind, Gathered, GatherOptions } from '../artifacts/service';
-import { ARTIFACT_VIEW_TYPE } from '../contracts';
+import { ARTIFACT_VIEW_TYPE, STUDIO } from '../contracts';
 import type * as C from '../contracts';
 import { estimateTokens } from '../core/context';
 import { buildPath, findBinary } from '../core/env';
@@ -28,8 +28,9 @@ import type { SourceShelf } from '../sources/shelf';
 import { ArtifactView } from './artifact-view';
 import type { ArtifactHost } from './artifact-view';
 import { noticeWithButton } from './controls';
-import { KINDS, MakeModal } from './make-modal';
-import type { MakeChoice } from './make-modal';
+import { KINDS } from './make-form';
+import type { MakeChoice, MakeContext, MakeDraft } from './make-form';
+import { MakeModal } from './make-modal';
 import { withoutThinking } from './model-picker';
 import { exportPage } from './page-export';
 import { guardPages } from './page-frame';
@@ -50,18 +51,18 @@ export interface AnswerSource { question: string; answer: string }
 
 const LISTEN_MS = 5000;
 const MIN_NODE = [22, 18];
-/** Below this, half of a window is too narrow for a slide. */
-const MIN_SPLIT_PX = 1100;
 const MAX_TITLE = 70;
 /** Tokens for all sources together, when something is made and when it is changed. */
 const SOURCES_ROOM = 40_000;
 const CHANGE_ROOM = 10_000;
 
-/** Opens slides, documents and pages next to the notes, has models write them, and shows what agents make. */
+/** Opens slides, documents and pages in tabs of their own, has models write them, and shows what agents make. */
 export class ArtifactDesk extends Component implements ArtifactHost {
   readonly artifacts: ArtifactService;
   readonly vaultId: string;
   readonly copies: Copies;
+  readonly drafts: ArtifactHost['drafts'] = new Map();
+  readonly draft: MakeDraft;
   private readonly runtime: Runtime;
   private node: string | null = null;
   private unguard: () => void = () => {};
@@ -70,6 +71,8 @@ export class ArtifactDesk extends Component implements ArtifactHost {
     super();
     const { app } = host;
     const root = dataRoot();
+    // A free topic comes first there, so the note goes along only if it is asked to.
+    this.draft = { kind: 'slides', text: '', model: null, withSource: false, withSources: true, find: false, save: host.settings.saveArtifacts };
     // The folder of the vault names it. Two copies of a vault must not share what they remember.
     const { adapter } = app.vault;
     this.vaultId = hashText(adapter instanceof FileSystemAdapter ? adapter.getBasePath() : app.vault.getName()).slice(0, 16);
@@ -87,7 +90,7 @@ export class ArtifactDesk extends Component implements ArtifactHost {
           flatPrompt: user, flatPromptWithSystem, estimatedTokens: estimateTokens(flatPromptWithSystem),
         }, signal, onText);
       },
-      model: () => this.model(),
+      model: () => this.usualModel(),
       models: () => this.models(),
       gather: (doc, request, options, signal, tell) => this.gather(doc, request, options, signal, tell),
       searchFor: (request) => (asksToFind(request) ? searchWords(request) || null : null),
@@ -127,16 +130,19 @@ export class ArtifactDesk extends Component implements ArtifactHost {
   }
 
   settingsChanged(): void {
+    // A model whose account is gone or turned off is not chosen any more.
+    const isThere = (ref: C.ModelRef): boolean => this.settings.subscriptions.some(({ id, enabled }) => id === ref.subscriptionId && enabled !== false);
+    if (this.draft.model && !isThere(this.draft.model)) this.draft.model = null;
+    for (const draft of this.drafts.values()) if (draft.model && !isThere(draft.model)) delete draft.model;
     for (const view of this.views()) view.settingsChanged();
   }
 
   // --------------------------------------------------------------------------------------- showing
 
-  /** The list of all slides, documents and pages, in the pane of a window that is there already or in a new one. */
-  async openLibrary(win: Window = currentWindow(this.host.app)): Promise<void> {
+  /** The first page of Studio, in a tab of its own. An artifact that is open stays open. */
+  async openStudio(win: Window = currentWindow(this.host.app)): Promise<void> {
     const { workspace } = this.host.app;
-    const leaves = this.leaves(win);
-    const leaf = leaves.find((one) => idIn(one) === null) ?? leaves[0] ?? this.place(win);
+    const leaf = this.leaves(win).find((one) => idIn(one) === null) ?? this.place(win);
     await leaf.setViewState({ type: ARTIFACT_VIEW_TYPE, active: true, state: { id: null } });
     await workspace.revealLeaf(leaf);
   }
@@ -164,20 +170,19 @@ export class ArtifactDesk extends Component implements ArtifactHost {
     const leaf = shown ?? this.leaves(win).find((one) => idIn(one) === null) ?? this.place(win);
     if (!shown) await leaf.setViewState({ ...state, active: true });
     await workspace.revealLeaf(leaf);
+    // It may be open in another window, which would stay behind this one.
+    const there = windowOf(leaf);
+    if (there !== win) there.focus();
   }
 
-  /** With other artifacts if there are some, otherwise to the right of the note. */
+  /** A new tab in the widest column of the window: slides and pages need the room. An empty tab is used up. */
   private place(win: Window): WorkspaceLeaf {
     const { workspace } = this.host.app;
-    const [first] = this.leaves(win);
-    if (first) return workspace.createLeafInParent(first.parent, -1);
-    const [inUse] = contentLeaves(this.host.app, win);
-    const own = this.host.docs.documentLeaf(win);
-    const note = own && windowOf(own) === win ? own : inUse;
-    if (!note) return workspace.getLeaf('tab');
-    if (note.view.getViewType() === 'empty') return note;
-    if (win.innerWidth < MIN_SPLIT_PX) return workspace.createLeafInParent(note.parent, -1);
-    return workspace.createLeafBySplit(note, 'vertical');
+    const leaves = contentLeaves(this.host.app, win);
+    const width = (leaf: WorkspaceLeaf): number => (leaf.view.containerEl.isShown() ? leaf.view.containerEl.offsetWidth : 0);
+    const widest = leaves.reduce<WorkspaceLeaf | undefined>((best, leaf) => (best && width(best) >= width(leaf) ? best : leaf), undefined);
+    if (!widest) return workspace.getLeaf('tab');
+    return widest.view.getViewType() === 'empty' ? widest : workspace.createLeafInParent(widest.parent, -1);
   }
 
   /** In the main area of one or every window, the one used last first. */
@@ -194,27 +199,47 @@ export class ArtifactDesk extends Component implements ArtifactHost {
   async openMaker(kind: ArtifactKind, win: Window, from?: AnswerSource): Promise<void> {
     const { host } = this;
     if (this.artifacts.state === 'missing') {
-      await this.openLibrary(win);                         // it has the button that installs the editor
+      await this.openStudio(win);                          // it has the button that installs the editor
       return;
     }
-    const doc = host.docs.current(win);
-    // A canvas is only known by its name.
-    const isPdf = doc.path.toLowerCase().endsWith('.pdf');
-    const isReadable = doc.path !== '' && (doc.kind === 'markdown' || isPdf);
-    const source = from
-      ? { label: 'Use the answer to ', title: shorten(from.question) || 'your question' }
-      : isReadable ? { label: isPdf ? 'Use the PDF ' : 'Use the note ', title: doc.title } : null;
-    const sources = doc.path ? await host.sources.list(doc.path).catch(() => []) : [];
+    const { path, context } = await this.noteFor(win);
+    const source = from ? { label: 'Use the answer to ', title: shorten(from.question) || 'your question' } : context.source;
     new MakeModal(host.app, {
-      kind, source, settings: host.settings,
-      sources: sources.filter(({ off }) => !off).length,
-      canFind: doc.path !== '' && host.sources.canFind(),
-      place: doc.path ? 'next to the note' : 'in the vault',
-      model: this.model(),
-      onMake: (choice) => this.make(choice, win, doc.path, from),
+      settings: host.settings, context: { ...context, source },
+      draft: { ...this.draft, kind, text: '', withSource: true, find: false, save: host.settings.saveArtifacts, model: null },
+      usualModel: () => this.usualModel(),
+      onMake: (choice) => this.make(choice, win, path, from),
       onToggleFavorite: (ref) => this.toggleFavorite(ref),
       onRefresh: (subscriptionId) => host.refreshModels(subscriptionId),
     }).open();
+  }
+
+  async noteFor(win: Window, chosen?: string): Promise<{ path: string; context: MakeContext }> {
+    const { app, docs, sources } = this.host;
+    // One that is gone meanwhile is not offered.
+    const file = chosen ? app.vault.getFileByPath(chosen) : null;
+    const doc = file ? { path: file.path, title: file.basename, kind: file.extension === 'md' ? 'markdown' : 'other' } : docs.current(win);
+    // A canvas is only known by its name.
+    const isPdf = doc.path.toLowerCase().endsWith('.pdf');
+    const isReadable = doc.path !== '' && (doc.kind === 'markdown' || isPdf);
+    const found = doc.path ? await sources.list(doc.path).catch(() => []) : [];
+    return {
+      path: doc.path,
+      context: {
+        source: isReadable ? { label: isPdf ? 'Use the PDF ' : 'Use the note ', title: doc.title } : null,
+        sources: found.filter(({ off }) => !off).length,
+        canFind: doc.path !== '' && sources.canFind(),
+        place: doc.path ? 'next to the note' : 'in the vault',
+      },
+    };
+  }
+
+  chooseNote(onChoose: (path: string) => void): void {
+    new NoteChooser(this.host.app, onChoose).open();
+  }
+
+  makeNew(choice: MakeChoice, win: Window, docPath: string): Promise<void> {
+    return this.make(choice, win, docPath);
   }
 
   private async make({ kind, request, model, withSource, withSources, find, save }: MakeChoice, win: Window, docPath: string, from?: AnswerSource): Promise<void> {
@@ -287,7 +312,7 @@ export class ArtifactDesk extends Component implements ArtifactHost {
     const { copies, artifacts } = this;
     const { title, type, root } = await artifacts.about(id);
     const offered = COPY_FORMATS[type as ArtifactKind];
-    if (!offered) throw new Error('Side-Ask can save slides, documents and pages. For this kind, use Share → Export in the artifact.');
+    if (!offered) throw new Error(`${STUDIO} can save slides, documents and pages. For this kind, use Share → Export in the artifact.`);
     const { format } = offered.find((one) => one.format === wanted) ?? offered[0]!;
     if (type === 'page') return copies.write(id, 'html', title, docPath, await pageCopy(root));
     if (format !== 'md') return copies.write(id, format, title, docPath, await exportPage(artifacts, this.vaultId, id, type, format));
@@ -311,7 +336,7 @@ export class ArtifactDesk extends Component implements ArtifactHost {
   private async gather(docPath: string, request: string, { withNote, find, model }: GatherOptions, signal: AbortSignal, tell: (text: string) => void): Promise<Gathered> {
     const { sources, docs } = this.host;
     const told: string[] = [];
-    if (!docPath) return { text: '', told: find ? ['Nothing was searched, because Side-Ask does not know which note this belongs to.'] : [] };
+    if (!docPath) return { text: '', told: find ? ['Nothing was searched, because it is not known which note this belongs to.'] : [] };
     if (find) {
       const show = (): void => { const job = sources.job(docPath); if (job) tell(job.text); };
       const stopListening = sources.onChange((path) => { if (path === docPath) show(); });
@@ -344,7 +369,8 @@ export class ArtifactDesk extends Component implements ArtifactHost {
     return { text: [note, parts.length > 0 && formatSources(parts)].filter(Boolean).join('\n\n'), told };
   }
 
-  private model(): C.ModelRef | null {
+  /** For everything new, until another one is chosen. */
+  usualModel(): C.ModelRef | null {
     const ref = resolveModel(this.settings, this.settings.artifactModel);
     return ref && withoutThinking(this.settings, ref);
   }
@@ -373,7 +399,7 @@ export class ArtifactDesk extends Component implements ArtifactHost {
         refs.set(id, { subscriptionId: sub.id, modelId });
         return [{ id, label: label || modelId, group: sub.label }];
       }));
-    const usual = this.model();
+    const usual = this.usualModel();
     return { models, ...(usual && refs.has(idOfModel(usual)) && { default: { model: idOfModel(usual) } }), refs };
   }
 
@@ -391,6 +417,26 @@ export class ArtifactDesk extends Component implements ArtifactHost {
     this.node = dirs.map((dir) => findBinary([platform === 'win32' ? 'node.exe' : 'node'], [dir], isExecutable))
       .find((file) => file !== null && isNewEnough(file)) ?? null;
     return this.node;
+  }
+}
+
+/** Every note and PDF of the vault, the ones changed last first. */
+class NoteChooser extends FuzzySuggestModal<TFile> {
+  constructor(app: App, private readonly onChoose: (path: string) => void) {
+    super(app);
+    this.setPlaceholder('Choose a note or a PDF');
+  }
+
+  override getItems(): TFile[] {
+    return this.app.vault.getFiles().filter(({ extension }) => /^(?:md|pdf)$/i.test(extension)).sort((a, b) => b.stat.mtime - a.stat.mtime);
+  }
+
+  override getItemText({ path: at }: TFile): string {
+    return at.replace(/\.md$/, '');
+  }
+
+  override onChooseItem({ path: at }: TFile): void {
+    this.onChoose(at);
   }
 }
 

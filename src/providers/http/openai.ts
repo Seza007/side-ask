@@ -4,8 +4,10 @@ import { createSseDecoder } from '../../core/lines';
 import {
   HttpClientError,
   classifyHttpError,
+  classifyJsonError,
   classifyNodeNetworkError,
   collectSecrets,
+  extractJsonErrorMessage,
   httpRequest,
   httpStream,
   resolveApiKey,
@@ -103,13 +105,12 @@ export const openaiProvider: C.SubscriptionProvider = {
         ];
       }
 
-      if (obj.error && typeof obj.error === 'object') {
-        const errMsg = (obj.error as { message?: unknown }).message;
-        const text = typeof errMsg === 'string' ? errMsg : JSON.stringify(obj.error);
+      const errMsg = extractJsonErrorMessage(obj);
+      if (errMsg !== null) {
         return [
           {
             type: 'error',
-            error: classifyError('openai-http', { code: null, signal: null, stderr: text }, text),
+            error: classifyJsonError('openai-http', errMsg, secrets),
           },
         ];
       }

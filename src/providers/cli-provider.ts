@@ -12,6 +12,7 @@ import { prepareWorkDirs } from './workdir';
 
 const DEFAULT_FIRST_EVENT_MS = 180_000;
 const DEFAULT_IDLE_MS = 300_000;
+export const DEFAULT_EXIT_GRACE_MS = 3_000;
 const FEATURES_MS = 10_000;
 const DEFAULT_MODELS_MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_PROBE_MAX_BYTES = 1024 * 1024;
@@ -369,6 +370,7 @@ export function createCliProvider(adapter: C.CliAdapter): C.SubscriptionProvider
         let closed = false;
         let terminating = false;
         let terminated = false;
+        let settlingPending = false;
         let procSettled = false;
         let killPromise: Promise<void> | null = null;
 
@@ -381,9 +383,11 @@ export function createCliProvider(adapter: C.CliAdapter): C.SubscriptionProvider
 
         let firstEventTimer: ReturnType<typeof setTimeout> | undefined;
         let idleTimer: ReturnType<typeof setTimeout> | undefined;
+        let exitGraceTimer: ReturnType<typeof setTimeout> | undefined;
 
         const firstEventMs = ctx.timeouts?.firstEventMs ?? DEFAULT_FIRST_EVENT_MS;
         const idleMs = ctx.timeouts?.idleMs ?? DEFAULT_IDLE_MS;
+        const exitGraceMs = ctx.timeouts?.exitGraceMs ?? DEFAULT_EXIT_GRACE_MS;
 
         const wake = (): void => {
           if (waiter) {
@@ -401,6 +405,10 @@ export function createCliProvider(adapter: C.CliAdapter): C.SubscriptionProvider
           if (idleTimer !== undefined) {
             clearTimeout(idleTimer);
             idleTimer = undefined;
+          }
+          if (exitGraceTimer !== undefined) {
+            clearTimeout(exitGraceTimer);
+            exitGraceTimer = undefined;
           }
         };
 
@@ -430,6 +438,70 @@ export function createCliProvider(adapter: C.CliAdapter): C.SubscriptionProvider
           queue.push(finalEv);
           closed = true;
           wake();
+        };
+
+        const emitFallbackOrEmptyError = async (
+          terminal: Extract<C.StreamEvent, { type: 'done' | 'error' }>,
+          exitInfo: C.ExitInfo,
+          killFirst: boolean,
+        ): Promise<void> => {
+          const fallback = redact(nonJsonTail.toString(), secretValues);
+          if (fallback.trim().length > 0 && !isJsonLine(fallback)) {
+            pushNonTerminal({ type: 'text', delta: fallback });
+            await terminate(terminal, killFirst);
+            return;
+          }
+          if (killFirst) {
+            // Stop the lingering program first so exit stderr is available when classifying the empty output.
+            await killOnce();
+            const rawExit = await proc.exit;
+            procSettled = true;
+            if (terminating || terminated) return;
+            exitInfo = { ...rawExit, stderr: redact(rawExit.stderr, secretValues) };
+          }
+          await terminate(
+            {
+              type: 'error',
+              error: classifyError(adapter.kind, exitInfo, `${adapter.kind} returned no output`),
+            },
+            false,
+          );
+        };
+
+        const finishPending = async (
+          pending: Extract<C.StreamEvent, { type: 'done' | 'error' }>,
+          exitInfo: C.ExitInfo | null,
+          killFirst: boolean,
+        ): Promise<void> => {
+          if (terminating || terminated || settlingPending) return;
+          settlingPending = true;
+          if (pending.type === 'done' && pending.reason === 'complete' && !sawTextEvent) {
+            await emitFallbackOrEmptyError(
+              pending,
+              exitInfo ?? { code: null, signal: null, stderr: '' },
+              killFirst,
+            );
+            return;
+          }
+          await terminate(pending, killFirst);
+        };
+
+        const startExitGraceTimer = (): void => {
+          if (terminating || terminated) return;
+          // Once a terminal event arrives, stop idle tracking and give the child a short grace window to exit.
+          if (idleTimer !== undefined) {
+            clearTimeout(idleTimer);
+            idleTimer = undefined;
+          }
+          if (exitGraceTimer !== undefined) return;
+          if (Number.isFinite(exitGraceMs) && exitGraceMs >= 0) {
+            exitGraceTimer = setTimeout(() => {
+              exitGraceTimer = undefined;
+              const pending = streamState.pendingTerminal;
+              if (!pending || terminating || terminated) return;
+              void finishPending(pending, null, true);
+            }, exitGraceMs);
+          }
         };
 
         const resetIdleTimer = (): void => {
@@ -516,11 +588,13 @@ export function createCliProvider(adapter: C.CliAdapter): C.SubscriptionProvider
                 return true;
               }
               streamState.pendingTerminal = ev;
+              startExitGraceTimer();
               return true;
             }
 
             if (ev.type === 'done') {
               streamState.pendingTerminal = ev;
+              startExitGraceTimer();
               return true;
             }
 
@@ -540,6 +614,8 @@ export function createCliProvider(adapter: C.CliAdapter): C.SubscriptionProvider
                 stopReading = await handleParsedLine(line);
                 if (stopReading || terminating || terminated) break;
               }
+              // Break right away after a terminal event so a child that leaves stdout open does not block exit.
+              if (stopReading || terminating || terminated) break;
             }
 
             if (!terminating && !terminated && !stopReading) {
@@ -551,7 +627,7 @@ export function createCliProvider(adapter: C.CliAdapter): C.SubscriptionProvider
 
             const rawExit = await proc.exit;
             procSettled = true;
-            if (terminating || terminated) return;
+            if (terminating || terminated || settlingPending) return;
 
             const safeExit: C.ExitInfo = {
               ...rawExit,
@@ -560,26 +636,7 @@ export function createCliProvider(adapter: C.CliAdapter): C.SubscriptionProvider
 
             const pending = streamState.pendingTerminal;
             if (pending) {
-              if (
-                pending.type === 'done' &&
-                pending.reason === 'complete' &&
-                !sawTextEvent
-              ) {
-                const fallback = nonJsonTail.toString();
-                if (fallback.trim().length > 0 && !isJsonLine(fallback)) {
-                  pushNonTerminal({ type: 'text', delta: fallback });
-                } else {
-                  await terminate(
-                    {
-                      type: 'error',
-                      error: classifyError(adapter.kind, safeExit, `${adapter.kind} returned no output`),
-                    },
-                    false,
-                  );
-                  return;
-                }
-              }
-              await terminate(pending, false);
+              await finishPending(pending, safeExit, false);
               return;
             }
 
@@ -599,17 +656,9 @@ export function createCliProvider(adapter: C.CliAdapter): C.SubscriptionProvider
             }
 
             if (!sawTextEvent && safeExit.code === 0 && safeExit.signal === null) {
-              const fallback = nonJsonTail.toString();
-              if (fallback.trim().length > 0 && !isJsonLine(fallback)) {
-                pushNonTerminal({ type: 'text', delta: fallback });
-                await terminate(terminalFromEnd ?? { type: 'done', reason: 'complete' }, false);
-                return;
-              }
-              await terminate(
-                {
-                  type: 'error',
-                  error: classifyError(adapter.kind, safeExit, `${adapter.kind} returned no output`),
-                },
+              await emitFallbackOrEmptyError(
+                terminalFromEnd ?? { type: 'done', reason: 'complete' },
+                safeExit,
                 false,
               );
               return;
@@ -623,7 +672,7 @@ export function createCliProvider(adapter: C.CliAdapter): C.SubscriptionProvider
               await terminate({ type: 'done', reason: 'complete' }, false);
             }
           } catch (err) {
-            if (!terminating && !terminated) {
+            if (!terminating && !terminated && !settlingPending) {
               const msg = err instanceof Error ? err.message : String(err);
               await terminate(
                 {

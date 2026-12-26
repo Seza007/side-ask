@@ -64,6 +64,12 @@ it('compares words by their stem, and reads scripts without spaces', () => {
   expect(wordsOf('傅里叶变换')).toContain('变换');
 });
 
+it('keeps combining marks attached inside words instead of splitting them', () => {
+  expect(wordsOf('ab\u0301c')).toEqual(['ab\u0301c']);
+  expect(wordsOf('हिंदी भाषा')).toEqual(['हिंदी', 'भाषा']);
+  expect(wordsOf('cafe\u0301')).toEqual(wordsOf('café'));
+});
+
 describe('findQuote', () => {
   it('looks past line ends, marks and hyphens', () => {
     expect(findQuote('# Filters\n\nA **causal** fil-\nter needs no “future” samples.', 'causal filter needs no "future"')).toEqual({ passage: 'A **causal** fil-\nter needs no “future” samples.', place: 'Filters' });
@@ -73,5 +79,28 @@ describe('findQuote', () => {
     expect(findQuote('one two three four five', 'one … three four five')?.passage).toBe('one two three four five');
     expect(findQuote('one two three', 'one four')).toBeNull();
     expect(findQuote('one two three', '…')).toBeNull();
+  });
+
+  it('matches NFC and NFD quotes in both directions and keeps combining marks', () => {
+    const nfc = '# Résumé\n\nUn café noir est prêt.';
+    const nfd = '# Re\u0301sume\u0301\n\nUn cafe\u0301 noir est pre\u0302t.';
+
+    expect(findQuote(nfd, 'café noir est prêt')).toEqual({
+      passage: 'Un cafe\u0301 noir est pre\u0302t.',
+      place: 'Re\u0301sume\u0301',
+    });
+    expect(findQuote(nfc, 'cafe\u0301 noir est pre\u0302t')).toEqual({
+      passage: 'Un café noir est prêt.',
+      place: 'Résumé',
+    });
+
+    // When the match ends on a decomposed letter, the original combining mark stays in the slice.
+    const short = findQuote(`A${'x'.repeat(300)} cafe\u0301 ${'y'.repeat(300)}`, 'café');
+    expect(short?.passage).toContain('cafe\u0301');
+  });
+
+  it('keeps UTF-16 offsets aligned when emoji precede the quote', () => {
+    const text = '🚀 intro paragraph\n\nTarget **cafe\u0301** here.';
+    expect(findQuote(text, 'café here')?.passage).toBe('Target **cafe\u0301** here.');
   });
 });

@@ -22,6 +22,12 @@ class Disk {
   list = async (dir: string): Promise<{ files: string[]; folders: string[] }> => ({ files: [...this.files.keys()].filter((p) => p.startsWith(`${dir}/`)), folders: [] });
 }
 
+const gate = (): { wait(): Promise<void>; open(): void } => {
+  let release!: () => void;
+  const done = new Promise<void>((resolve) => { release = resolve; });
+  return { wait: () => done, open: release };
+};
+
 const snap = (path: string, text: string): C.DocSnapshot => ({ path, title: path, kind: 'markdown', text, hash: hashText(text), headings: [] });
 const notes = new Map([['a.md', snap('a.md', 'alpha')], ['b.md', snap('b.md', 'The kernel is a boxcar.')]]);
 const pages: Record<string, string> = {
@@ -32,7 +38,14 @@ function setup() {
   const requests: C.ChatRequest[] = [];
   const asked: string[] = [];
   const reads: { link: string; allowPrivate: boolean }[] = [];
-  const say = { answer: 'Fine.', found: 'https://a.org/roc | A\nhttps://gone.org/x | X\nhttps://c.org/shop | C\nhttps://b.org/roc | B', failing: [] as string[] };
+  const say = {
+    answer: 'Fine.',
+    found: 'https://a.org/roc | A\nhttps://gone.org/x | X\nhttps://c.org/shop | C\nhttps://b.org/roc | B',
+    failing: [] as string[],
+    wait: null as null | (() => Promise<void>),
+    ignoreAbort: false,
+    onAdd: null as null | (() => void),
+  };
   const provider = (kind: C.ProviderKind): C.SubscriptionProvider => ({
     kind, streams: 'token', canSearch: kind !== 'commandcode',
     async *send(req, { subscription }) {
@@ -57,13 +70,24 @@ function setup() {
   };
   const disk = new Disk();
   const store = new ThreadStore(disk as unknown as DataAdapter, 'T');
-  const docs = { current: () => notes.get('a.md')!, refresh: async () => notes.get('a.md')!, onChange: () => () => {}, read: async (path: string) => notes.get(path) ?? null };
+  const docs = {
+    current: () => notes.get('a.md')!,
+    refresh: async () => notes.get('a.md')!,
+    onChange: () => () => {},
+    read: async (path: string) => {
+      if (say.wait) await say.wait();
+      return notes.get(path) ?? null;
+    },
+  };
   const sourceStore = new SourceStore(disk as unknown as DataAdapter, 'T/sources', () => store.ready());
+  const add = sourceStore.add.bind(sourceStore);
+  sourceStore.add = (...args) => { say.onAdd?.(); return add(...args); };
   const app = { vault: { getFileByPath: (path: string) => (notes.has(path) ? { path, name: path, basename: path.slice(0, -3), extension: 'md' } : null) } } as unknown as App;
   const shelf = new SourceShelf({
     app, store: sourceStore, docs, settings: () => settings, describe: (ref) => ref.modelId,
     canSearch: (kind) => provider(kind).canSearch === true,
     stream: async (ref, request, signal, onText) => {
+      if (say.wait) await say.wait();
       const subscription = settings.subscriptions.find(({ id }) => id === ref.subscriptionId)!;
       for await (const event of provider(subscription.kind).send({ ...request, modelId: ref.modelId }, { subscription, signal } as C.ProviderContext)) {
         if (event.type === 'text') onText(event.delta);
@@ -73,8 +97,9 @@ function setup() {
     },
     readPage: async (link: string, { allowPrivate, signal }: FetchOptions) => {
       reads.push({ link, allowPrivate });
-      await new Promise((resolve) => { setTimeout(resolve, 1); });
-      if (signal.aborted) throw new FetchError('Stopped.');
+      if (say.wait) await say.wait();
+      else await new Promise((resolve) => { setTimeout(resolve, 1); });
+      if (!say.ignoreAbort && signal.aborted) throw new FetchError('Stopped.');
       if (!pages[link]) throw new FetchError('no such page');
       if (link.includes('redirect')) return { url: link, landed: 'https://a.org/roc', title: 'lec05.pdf', isFileName: true, text: pages[link] };
       return { url: link, title: link.slice(8), text: pages[link] };
@@ -89,7 +114,7 @@ function setup() {
     await controller.send({ threadId: thread.id, question, quotes: [], model: { subscriptionId: 'cc', modelId: 'deepseek' } });
     return thread.messages.at(-1)!;
   };
-  return { requests, asked, reads, say, settings, shelf, controller, ask, disk };
+  return { requests, asked, reads, say, settings, shelf, sourceStore, controller, ask, disk };
 }
 
 let t: ReturnType<typeof setup>;
@@ -131,6 +156,82 @@ describe('sources of a note', () => {
     await expect(t.shelf.addLink('a.md', 'https://gone.org/')).rejects.toThrow('no such page');
     expect(t.shelf.known('a.md')).toHaveLength(1);
     expect(t.shelf.job('a.md')).toBeNull();
+  });
+
+  it('follows a renamed note and folder while a job runs, and updates note refs', async () => {
+    const rename = (from: string, to: string): Promise<void> => {
+      t.shelf.renameDoc(from, to);
+      return t.sourceStore.renameDoc(from, to);
+    };
+
+    const g1 = gate();
+    t.say.wait = g1.wait;
+    const addingLink = t.shelf.addLink('dir/a.md', 'https://a.org/roc');
+    expect(t.shelf.job('dir/a.md')).not.toBeNull();
+    await rename('dir', 'new');
+    expect(t.shelf.job('dir/a.md')).toBeNull();
+    expect(t.shelf.job('new/a.md')).not.toBeNull();
+    g1.open();
+    await addingLink;
+    expect(t.shelf.known('dir/a.md')).toEqual([]);
+    expect(t.shelf.known('new/a.md').map(({ ref }) => ref)).toEqual(['https://a.org/roc']);
+    expect(t.shelf.job('new/a.md')).toBeNull();
+
+    const g2 = gate();
+    t.say.wait = g2.wait;
+    const addingNote = t.shelf.addNote('new/a.md', { path: 'b.md', name: 'b.md', basename: 'b', extension: 'md' } as never);
+    await rename('new/a.md', 'c.md');
+    await rename('b.md', 'd.md');
+    g2.open();
+    await addingNote;
+    expect(t.shelf.known('new/a.md')).toEqual([]);
+    expect(t.shelf.known('c.md').map(({ kind, ref }) => [kind, ref])).toEqual([['link', 'https://a.org/roc'], ['note', 'd.md']]);
+
+    const g3 = gate();
+    t.say.wait = g3.wait;
+    const finding = t.shelf.find('c.md', 'region of convergence');
+    await rename('c.md', 'e.md');
+    expect(t.shelf.job('c.md')).toBeNull();
+    expect(t.shelf.job('e.md')).not.toBeNull();
+    t.say.wait = null;
+    g3.open();
+    await finding;
+    expect(t.shelf.known('c.md')).toEqual([]);
+    expect(t.shelf.known('e.md').map(({ ref }) => ref)).toEqual(['https://a.org/roc', 'd.md', 'https://b.org/roc']);
+    expect(t.shelf.job('e.md')).toBeNull();
+  });
+
+  it('does not add sources when stopped after the abortable part', async () => {
+    const g1 = gate();
+    t.say.wait = g1.wait;
+    t.say.ignoreAbort = true;
+    const linkJob = t.shelf.addLink('a.md', 'https://a.org/roc');
+    t.shelf.job('a.md')!.stop();
+    g1.open();
+    await expect(linkJob).rejects.toThrow('Stopped.');
+
+    const g2 = gate();
+    t.say.wait = g2.wait;
+    const noteJob = t.shelf.addNote('a.md', { path: 'b.md', name: 'b.md', basename: 'b', extension: 'md' } as never);
+    t.shelf.job('a.md')!.stop();
+    g2.open();
+    await expect(noteJob).rejects.toThrow('Stopped.');
+
+    const g3 = gate();
+    const file = {
+      name: 'extra.txt', size: 5, type: 'text/plain',
+      arrayBuffer: async () => { await g3.wait(); return new TextEncoder().encode('hello').buffer; },
+    } as unknown as File;
+    const fileJob = t.shelf.addFile('a.md', file);
+    t.shelf.job('a.md')!.stop();
+    g3.open();
+    await expect(fileJob).rejects.toThrow('Stopped.');
+    expect(t.shelf.known('a.md')).toEqual([]);
+
+    t.say.wait = null;
+    t.say.onAdd = () => t.shelf.job('a.md')?.stop();
+    await expect(t.shelf.find('a.md', 'region of convergence')).rejects.toThrow('Stopped.');
+    expect(t.shelf.known('a.md').map(({ ref }) => ref)).toEqual(['https://a.org/roc']);
   });
 });
 

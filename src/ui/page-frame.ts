@@ -1,7 +1,10 @@
+import { canWrite } from '../artifacts/service';
 import type { ArtifactService } from '../artifacts/service';
+import { STUDIO } from '../contracts';
+import { pageCss, paint, paletteAt } from './page-colours';
 
 /** The parts of an Electron webview that are used here. */
-interface WebviewElement extends HTMLElement { reload(): void }
+interface WebviewElement extends HTMLElement { reload(): void; getWebContentsId(): number }
 
 const ABORTED = -3;                     // Chromium's number for a load that another one replaced
 /** Typefaces of decks come from here. Nothing else of the web is loaded. */
@@ -51,6 +54,8 @@ export interface PageHooks {
   /** Where in the artifact the person is, to come back to it. */
   place(hash: string): void;
   home(): void;
+  /** The person wants to ask something, by a button of the page. */
+  ask(): void;
   loading(isLoading: boolean): void;
   failed(message: string): void;
 }
@@ -61,6 +66,7 @@ export class PageFrame {
   private view: string | null = null;
   private stopListening: () => void = () => {};
   private runs = 0;
+  private isAsked = false;
 
   constructor(
     private readonly parent: HTMLElement,
@@ -80,6 +86,7 @@ export class PageFrame {
     this.hooks.loading(true);
     try {
       const { src, view, title } = await this.service.openPage(this.id);
+      this.isAsked = canWrite(await this.service.typeOf(this.id).catch(() => ''));
       if (run !== this.runs) return;
       this.clear();
       this.view = view;
@@ -100,11 +107,21 @@ export class PageFrame {
   sendTheme(): void {
     const { view } = this;
     if (!view) return;
+    this.paint();
     void this.service.tell(view, {
-      openArtifacts: 'host_hello', protocol: 1, harness: 'obsidian', agentName: 'Side-Ask',
-      // Without `sessions`, the page shows in a pane of its own what was asked and answered.
-      caps: { switcher: true, home: true, browser: true }, theme: themeOf(this.parent.ownerDocument),
+      openArtifacts: 'host_hello', protocol: 1, harness: 'obsidian', agentName: STUDIO,
+      // With `sessions` and `toolbar`, the place to ask and the way back to the list are those around the page, not its own.
+      // A kind that no model can write here has no such place, and is left to the agent that made it.
+      caps: { sessions: this.isAsked, toolbar: true, switcher: true, home: true, browser: true }, theme: themeOf(this.parent.ownerDocument),
     }).catch(() => { /* the page is gone, and a new one gets it again */ });
+  }
+
+  private paint(): void {
+    const { frame } = this;
+    if (!frame) return;
+    try {
+      paint(electronRemote()?.webContents?.fromId(frame.getWebContentsId())?.mainFrame, pageCss(paletteAt(this.parent), this.isAsked));
+    } catch { /* not attached yet: it is painted when it has loaded */ }
   }
 
   private clear(): void {
@@ -126,6 +143,8 @@ export class PageFrame {
     const fail = (message: string): void => { hasFailed = true; this.hooks.failed(message); };
     // Moved to another place, the element starts again with its old address, which does not work twice.
     frame.addEventListener('did-attach', () => { if (++attached > 1) void this.load(); });
+    // The editor is a page in the page, and comes later than the one around it.
+    for (const event of ['dom-ready', 'did-frame-finish-load']) frame.addEventListener(event, () => { if (this.frame === frame) this.paint(); });
     frame.addEventListener('did-stop-loading', () => { if (this.frame === frame && !hasFailed) this.hooks.loading(false); });
     frame.addEventListener('render-process-gone', () => { if (this.frame === frame) fail('The page has crashed.'); });
     frame.addEventListener('did-fail-load', (event) => {
@@ -142,6 +161,7 @@ export class PageFrame {
       case 'shell_ready': if (this.hash && this.view) void this.service.tell(this.view, { openArtifacts: 'goto', hash: this.hash }).catch(() => {}); break;
       case 'place': this.hash = String(event.hash ?? ''); this.hooks.place(this.hash); break;
       case 'close': this.hooks.home(); break;
+      case 'open_session': case 'new_session': this.hooks.ask(); break;
       // Obsidian hands both to the browser of the computer.
       case 'open_external': case 'open_browser': this.openOutside(String(event.url)); break;
       default:

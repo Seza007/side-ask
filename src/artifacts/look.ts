@@ -106,6 +106,8 @@ li::marker { color: var(--accent); }
 .card { display: flex; flex-direction: column; gap: 18px; padding: 40px; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; }
 .card p, .card li { font-size: 30px; }
 .formula { font-size: 52px; line-height: 1.5; text-align: center; padding: 44px 48px; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; }
+.cols .formula { font-size: 40px; padding: 36px 32px; }
+.cols-3 .formula, .cols-4 .formula { font-size: 32px; padding: 28px 20px; }
 .note { padding: 28px 36px; background: var(--surface); border-left: 6px solid var(--second); border-radius: 8px; }
 table { width: 100%; font-size: 30px; }
 th { font-weight: 600; color: var(--muted); text-align: left; }

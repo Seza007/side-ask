@@ -102,6 +102,63 @@ export function classifyNodeNetworkError(
   return redactError(classified, secrets);
 }
 
+export function classifyJsonError(
+  kind: C.ProviderKind,
+  message: string,
+  secrets: readonly string[],
+): C.SideAskError {
+  const redactedMsg = redact(message, [...secrets]);
+  return classifyError(kind, { code: null, signal: null, stderr: redactedMsg }, redactedMsg);
+}
+
+export function extractJsonErrorMessage(
+  obj: Record<string, unknown>,
+  includeTopLevelMessage = false,
+): string | null {
+  const err = obj.error;
+  if (typeof err === 'string' && err.trim().length > 0) {
+    return err;
+  }
+  if (err && typeof err === 'object' && !Array.isArray(err)) {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.message === 'string' && rec.message.trim().length > 0) {
+      return rec.message;
+    }
+    if (typeof rec.error === 'string' && rec.error.trim().length > 0) {
+      return rec.error;
+    }
+    if (Object.keys(rec).length > 0) {
+      return JSON.stringify(rec);
+    }
+  }
+  if (obj.type === 'error' && typeof obj.message === 'string' && obj.message.trim().length > 0) {
+    return obj.message;
+  }
+  if (includeTopLevelMessage) {
+    if (typeof obj.message === 'string' && obj.message.trim().length > 0) {
+      return obj.message;
+    }
+    if (typeof obj.detail === 'string' && obj.detail.trim().length > 0) {
+      return obj.detail;
+    }
+  }
+  return null;
+}
+
+function extractJsonErrorFromBody(body: string): string | null {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return extractJsonErrorMessage(parsed as Record<string, unknown>, true);
+    }
+  } catch {
+    // Non-JSON bodies fall through to the generic empty-output error.
+  }
+  return null;
+}
+
 export function classifyHttpError(
   kind: C.ProviderKind,
   status: number,
@@ -428,6 +485,9 @@ export async function* httpStream(opts: HttpStreamOptions): AsyncIterable<C.Stre
   let closed = false;
   let terminated = false;
   let sawFirstServerEvent = false;
+  let sawText = false;
+  let rawChunks: Buffer[] = [];
+  let rawBytes = 0;
   let waiter: (() => void) | null = null;
   let firstEventTimer: ReturnType<typeof setTimeout> | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -479,6 +539,37 @@ export async function* httpStream(opts: HttpStreamOptions): AsyncIterable<C.Stre
     closed = true;
     cleanup();
     wake();
+  };
+
+  const finalizeDone = (reason: 'complete' | 'cancelled' | 'truncated'): void => {
+    if (terminated) return;
+    if (reason === 'cancelled' || sawText) {
+      emitTerminal({ type: 'done', reason });
+      return;
+    }
+    if (reason === 'truncated') {
+      // Explain why a truncated response has no text (for example when thinking used the full token budget).
+      pushEvent({
+        type: 'status',
+        kind: 'warning',
+        message: 'The model reached its token limit before writing an answer.',
+      });
+      emitTerminal({ type: 'done', reason: 'truncated' });
+      return;
+    }
+    const rawBody = Buffer.concat(rawChunks, rawBytes).toString('utf8');
+    const jsonErr = extractJsonErrorFromBody(rawBody);
+    if (jsonErr !== null) {
+      emitTerminal({
+        type: 'error',
+        error: classifyJsonError(opts.kind, jsonErr, secrets),
+      });
+      return;
+    }
+    emitTerminal({
+      type: 'error',
+      error: classifyError(opts.kind, { code: null, signal: null, stderr: '' }, `${opts.kind} returned no output`),
+    });
   };
 
   const resetIdleTimer = (): void => {
@@ -541,7 +632,16 @@ export async function* httpStream(opts: HttpStreamOptions): AsyncIterable<C.Stre
         }
       }
       resetIdleTimer();
-      if (ev.type === 'done' || ev.type === 'error') {
+      if (ev.type === 'text' && ev.delta.length > 0) {
+        sawText = true;
+        rawChunks = [];
+        rawBytes = 0;
+      }
+      if (ev.type === 'done') {
+        finalizeDone(ev.reason);
+        return true;
+      }
+      if (ev.type === 'error') {
         emitTerminal(ev);
         return true;
       }
@@ -648,11 +748,20 @@ export async function* httpStream(opts: HttpStreamOptions): AsyncIterable<C.Stre
       }
 
       let resEnded = false;
+      rawChunks = [];
+      rawBytes = 0;
 
       res.on('data', (chunk: Buffer) => {
         if (terminated || currentReq !== req) return;
         if (sawFirstServerEvent) {
           resetIdleTimer();
+        }
+        // Keep a bounded prefix of the raw body only until text arrives so plain JSON errors on HTTP 200 can be read.
+        if (!sawText && rawBytes < MAX_ERROR_BODY_BYTES) {
+          const room = MAX_ERROR_BODY_BYTES - rawBytes;
+          const slice = chunk.length > room ? chunk.subarray(0, room) : chunk;
+          rawChunks.push(slice);
+          rawBytes += slice.length;
         }
         try {
           const events = opts.onChunk(chunk);
@@ -676,7 +785,7 @@ export async function* httpStream(opts: HttpStreamOptions): AsyncIterable<C.Stre
         try {
           const tail = opts.onEnd();
           if (processEvents(tail)) return;
-          emitTerminal({ type: 'done', reason: 'complete' });
+          finalizeDone('complete');
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           emitTerminal({

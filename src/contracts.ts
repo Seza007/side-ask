@@ -2,6 +2,8 @@
 export const VIEW_TYPE = 'side-ask-view' as const;
 /** The view type of the pane with slides and documents. */
 export const ARTIFACT_VIEW_TYPE = 'side-ask-artifact' as const;
+/** The place for slides, documents and pages. Its own name tells it from the side questions. */
+export const STUDIO = 'Studio';
 
 export type ProviderKind =
   | 'claude' | 'codex' | 'antigravity' | 'commandcode' | 'gemini' | 'opencode' | 'custom-cli'
@@ -244,7 +246,8 @@ export interface ProviderContext {
   resolveSecret(id: string): string | null;                    // '' is reported as null
   workRoot: string;                     // see providers/workdir.ts
   extraPathDirs: string[];
-  timeouts: { firstEventMs: number; idleMs: number };
+  /** `exitGraceMs`: how long a program may still run after it said that it is done. */
+  timeouts: { firstEventMs: number; idleMs: number; exitGraceMs?: number };
 }
 
 export interface ProbeResult {

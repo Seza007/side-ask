@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BlockReader, unfence } from '../../src/artifacts/blocks';
-import { diffBlocks, fromDocMarkdown, splitBlocks, toDocMarkdown } from '../../src/artifacts/docs';
+import { diffBlocks, fromDocMarkdown, splitBlocks, toDocMarkdown, alignBlocks } from '../../src/artifacts/docs';
 import { contrast, DEFAULT_LOOK, deckCss, EXTRA_MARK, parseLook } from '../../src/artifacts/look';
 import { replaceMath, toPlainMath, toUnicodeMath } from '../../src/artifacts/math';
 import { cleanSlide, parseOutline, readChange } from '../../src/artifacts/slides';
@@ -96,11 +96,44 @@ describe('documents', () => {
     expect(text).toBe('A x² b\n\n```latex\n\\frac{1}{2}\n```\n\n> **Careful**\n>\n> text\n\n```js\nconst a = "$x$";\n```');
     expect(fromDocMarkdown('```latex\n\\frac{1}{2}\n```')).toBe('$$\n\\frac{1}{2}\n$$');
   });
+  it('does not take a fold for one that a text only speaks of', () => {
+    expect(splitBlocks('Use `<details>` to fold.\n\n# Next\n\nWrite \\<details> too.\n\nend')).toHaveLength(4);
+    expect(splitBlocks('<details><summary>A</summary>\n\nsee `</details>`\n\n</DETAILS>\n\nend')).toHaveLength(2);
+  });
   it('cuts a page into the blocks that the program has', () => {
     const page = '# T\n\np\n\n1. one\n2. two\n\n<details><summary>A</summary>\n\ntext\n\n- l1\n\n</details>\n<details><summary>B</summary>\n\nmore\n\n</details>\n\n- a\n- b\n\n1. c\n\n---\n\n> q1\n\n> q2\n\n| a |\n| --- |\n| 1 |\n\n```x\n\n# no\n```\n\nend';
     expect(splitBlocks(page).map((block) => block.slice(0, 5).split('\n')[0])).toEqual(['# T', 'p', '1. on', '<deta', '- a', '1. c', '---', '> q1', '> q2', '| a |', '```x', 'end']);
   });
   it('changes only what differs', () => {
     expect(diffBlocks(['a', 'b', 'c'], ['a', 'x', 'c', 'd'])).toEqual([{ kind: 'keep', from: 0 }, { kind: 'insert', text: 'x' }, { kind: 'delete', from: 1 }, { kind: 'keep', from: 2 }, { kind: 'insert', text: 'd' }]);
+  });
+  it('leaves out empty headings however the Markdown writes them', () => {
+    expect(splitBlocks('##\n\np')).toEqual(['p']);
+    expect(splitBlocks('## \n\np')).toEqual(['p']);
+    expect(splitBlocks('# T\n\n##\n\np')).toEqual(['# T', 'p']);
+  });
+  it('cuts dividers, lists, quotes and tables as the document does', () => {
+    expect(splitBlocks('p\n---\nmore')).toEqual(['p', '---', 'more']);
+    expect(splitBlocks('- a\n---')).toEqual(['- a', '---']);
+    expect(splitBlocks('- a\n\n1. b')).toEqual(['- a', '1. b']);
+    expect(splitBlocks('- a\n\n- b')).toEqual(['- a\n\n- b']);
+    expect(splitBlocks('p\n| a | b |\n| --- | --- |')).toEqual(['p\n| a | b |\n| --- | --- |']);
+    expect(splitBlocks('a\nb')).toEqual(['a\nb']);
+    expect(splitBlocks('> one\n>\n> two')).toEqual(['> one\n>\n> two']);
+  });
+});
+
+describe('alignBlocks', () => {
+  const outline = Array.from({ length: 10 }, (_, n) => ({ kind: 'paragraph', text: `Paragraph ${n}` }));
+  const markdown = outline.map(({ text }) => text);
+
+  it('lets one odd block of ten pass, and not two', () => {
+    expect(alignBlocks(markdown.with(4, 'Other words'), outline)?.[4]).toEqual({ from: 4, to: 5 });
+    expect(alignBlocks(markdown.with(4, 'Other words').with(5, 'And here'), outline)).toBeNull();
+  });
+
+  it('never pairs blocks of other kinds or another number of blocks', () => {
+    expect(alignBlocks(markdown.with(4, '## Paragraph 4'), outline)).toBeNull();
+    expect(alignBlocks(markdown.slice(1), outline)).toBeNull();
   });
 });

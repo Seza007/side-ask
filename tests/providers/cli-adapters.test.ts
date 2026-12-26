@@ -486,6 +486,37 @@ describe('stream fixture parsing', () => {
       { type: 'status', kind: 'warning', message: 'The model tried to use a tool and was stopped' },
       { type: 'done', reason: 'truncated' },
     ]);
+
+    for (const emptyErr of [null, false, '']) {
+      const okEvents = parseNdjson(
+        commandcodeAdapter,
+        JSON.stringify({
+          type: 'result',
+          subtype: 'success',
+          error: emptyErr,
+          finalText: 'Answer text',
+        }),
+      );
+      expect(okEvents).toEqual([
+        { type: 'text', delta: 'Answer text' },
+        { type: 'done', reason: 'complete' },
+      ]);
+    }
+
+    const realErrEvents = parseNdjson(
+      commandcodeAdapter,
+      JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        error: { message: 'rate limit 429' },
+        finalText: '',
+      }),
+    );
+    expect(realErrEvents).toHaveLength(1);
+    expect(realErrEvents[0]?.type).toBe('error');
+    if (realErrEvents[0]?.type === 'error') {
+      expect(realErrEvents[0].error.code).toBe('rate-limited');
+    }
   });
 
   it('parses gemini.ndjson and classifies gemini-auth-error.txt exit 41 as not-logged-in', () => {

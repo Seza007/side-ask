@@ -100,19 +100,22 @@ function makeCtx(
     secrets?: Record<string, string>;
     firstEventMs?: number;
     idleMs?: number;
+    exitGraceMs?: number;
   } = {},
 ): C.ProviderContext {
   const secrets = opts.secrets ?? {};
+  const timeouts = {
+    firstEventMs: opts.firstEventMs ?? 5000,
+    idleMs: opts.idleMs ?? 5000,
+    ...(opts.exitGraceMs !== undefined ? { exitGraceMs: opts.exitGraceMs } : {}),
+  } as C.ProviderContext['timeouts'];
   return {
     subscription: sub,
     signal: opts.signal ?? new AbortController().signal,
     resolveSecret: (id) => secrets[id] ?? null,
     workRoot,
     extraPathDirs: [],
-    timeouts: {
-      firstEventMs: opts.firstEventMs ?? 5000,
-      idleMs: opts.idleMs ?? 5000,
-    },
+    timeouts,
   };
 }
 
@@ -630,4 +633,134 @@ describe('createCliProvider safety, timeouts, fallback, secrets, listModels, pro
       else process.env.ELECTRON_RUN_AS_NODE = prevElectron;
     }
   });
+
+  it('redacts secrets in plain non-JSON stdout fallback on exit 0 with and without pending done', async () => {
+    const workRoot = await makeTempDir();
+    const binDir = await makeTempDir();
+    const secretVal = 'secret-plain-fallback-xyz';
+    const bin = await makeNodeWrapper(
+      binDir,
+      'plain-secret.mjs',
+      `
+      const mode = process.argv[2];
+      process.stdout.write('key=' + process.env.MY_TOKEN + ' token=sk-ant-plainsecret1234567890\\n');
+      if (mode === 'with-done') {
+        console.log(JSON.stringify({ type: 'done', reason: 'complete' }));
+      }
+      process.exit(0);
+      `,
+    );
+
+    const sub = makeSub(bin, { env: [{ name: 'MY_TOKEN', secretId: 'sec-1' }] });
+    for (const mode of ['plain', 'with-done']) {
+      const events = await collect(
+        createCliProvider(makeMockAdapter(mode)).send(
+          makeReq(),
+          makeCtx(workRoot, sub, { secrets: { 'sec-1': secretVal } }),
+        ),
+      );
+      expect(events).toHaveLength(2);
+      expect(events[0]?.type).toBe('text');
+      if (events[0]?.type === 'text') {
+        expect(events[0].delta).not.toContain(secretVal);
+        expect(events[0].delta).not.toContain('sk-ant-plainsecret1234567890');
+        expect(events[0].delta).toContain('key=[REDACTED] token=[REDACTED]');
+      }
+      expect(events[1]).toEqual({ type: 'done', reason: 'complete' });
+    }
+  });
+
+  it('stops a lingering process after a terminal event and delivers the parser event', async () => {
+    const workRoot = await makeTempDir();
+    const binDir = await makeTempDir();
+    let grandchildPid: number | undefined;
+
+    const bin = await makeNodeWrapper(
+      binDir,
+      'linger-after-terminal.mjs',
+      `
+      import { spawn } from 'node:child_process';
+      const mode = process.argv[2];
+      if (mode === 'done-linger') {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+        console.log(JSON.stringify({ type: 'status', kind: 'working', message: 'GC=' + child.pid }));
+        console.log(JSON.stringify({ type: 'text', delta: 'good answer' }));
+        console.log(JSON.stringify({ type: 'done', reason: 'complete' }));
+        setInterval(() => {}, 1000);
+      } else if (mode === 'error-linger') {
+        console.log(JSON.stringify({
+          type: 'error',
+          error: { code: 'rate-limited', message: '429 rate limit' },
+        }));
+        process.stdout.end();
+        setInterval(() => {}, 1000);
+      } else if (mode === 'done-fail-fast') {
+        console.log(JSON.stringify({ type: 'done', reason: 'complete' }));
+        process.stderr.write('authentication failed');
+        process.exit(3);
+      }
+      `,
+    );
+
+    const doneLingerAdapter = makeMockAdapter('done-linger', {
+      parser() {
+        const base = makeMockAdapter('done-linger').parser();
+        return {
+          line(raw) {
+            const events = base.line(raw);
+            for (const ev of events) {
+              if (ev.type === 'status') {
+                const m = /^GC=(\d+)$/.exec(ev.message);
+                if (m) grandchildPid = Number(m[1]);
+              }
+            }
+            return events;
+          },
+          end: base.end,
+        };
+      },
+    });
+
+    const doneEvents = await collect(
+      createCliProvider(doneLingerAdapter).send(
+        makeReq(),
+        makeCtx(workRoot, makeSub(bin), { idleMs: 400, exitGraceMs: 80 }),
+      ),
+    );
+    expect(doneEvents).toEqual([
+      { type: 'status', kind: 'working', message: `GC=${grandchildPid}` },
+      { type: 'text', delta: 'good answer' },
+      { type: 'done', reason: 'complete' },
+    ]);
+    expect(grandchildPid).toBeTypeOf('number');
+    expect(isPidAlive(grandchildPid!)).toBe(false);
+    expect(liveCount()).toBe(0);
+    expect(await readdir(path.join(workRoot, 'tmp'))).toEqual([]);
+
+    const errorEvents = await collect(
+      createCliProvider(makeMockAdapter('error-linger')).send(
+        makeReq(),
+        makeCtx(workRoot, makeSub(bin), { idleMs: 400, exitGraceMs: 80 }),
+      ),
+    );
+    expect(errorEvents).toEqual([
+      { type: 'error', error: { code: 'rate-limited', message: '429 rate limit' } },
+    ]);
+    expect(liveCount()).toBe(0);
+    expect(await readdir(path.join(workRoot, 'tmp'))).toEqual([]);
+
+    const failFastEvents = await collect(
+      createCliProvider(makeMockAdapter('done-fail-fast')).send(
+        makeReq(),
+        makeCtx(workRoot, makeSub(bin), { idleMs: 5000, exitGraceMs: 500 }),
+      ),
+    );
+    expect(failFastEvents).toHaveLength(1);
+    expect(failFastEvents[0]?.type).toBe('error');
+    if (failFastEvents[0]?.type === 'error') {
+      expect(failFastEvents[0].error.code).toBe('not-logged-in');
+      expect(failFastEvents[0].error.detail).toContain('authentication failed');
+    }
+    expect(liveCount()).toBe(0);
+  }, 10000);
 });

@@ -1,13 +1,16 @@
 import { Component, ItemView, setTooltip } from 'obsidian';
 import type { App, WorkspaceLeaf } from 'obsidian';
-import { VIEW_TYPE } from '../contracts';
+import { ARTIFACT_VIEW_TYPE, STUDIO, VIEW_TYPE } from '../contracts';
 import { contentLeaves, windowOf } from '../obsidian/document';
+import { ARTIFACT_ICON } from './artifact-view';
 
 export const PANEL_ICON = 'messages-square';
 
 export interface ToggleHost {
   readonly app: App;
   togglePanel(win?: Window): Promise<void>;
+  /** Missing if Studio could not be set up. */
+  readonly desk: { openStudio(win?: Window): Promise<void> } | null;
 }
 
 /** The panel of a window. If there are several, the one in sight. */
@@ -41,9 +44,10 @@ function isShown(app: App, leaf: WorkspaceLeaf): boolean {
   return !sidebarOf(app, leaf)?.collapsed && leaf.view.containerEl.isShown();
 }
 
-/** Puts a button into the header of every open file, in every window, that shows or hides the panel there. */
+/** Puts two buttons into the header of every open file, in every window: one shows or hides the panel there, the other opens Studio. */
 export class WindowToggles extends Component {
   private readonly buttons = new Map<ItemView, HTMLElement>();
+  private readonly studioButtons = new Map<ItemView, HTMLElement>();
 
   constructor(private readonly host: ToggleHost) {
     super();
@@ -60,8 +64,10 @@ export class WindowToggles extends Component {
   }
 
   override onunload(): void {
-    for (const button of this.buttons.values()) button.remove();
-    this.buttons.clear();
+    for (const buttons of [this.buttons, this.studioButtons]) {
+      for (const button of buttons.values()) button.remove();
+      buttons.clear();
+    }
   }
 
   private update(): void {
@@ -73,17 +79,29 @@ export class WindowToggles extends Component {
       if (leaf.isDeferred || !(view instanceof ItemView)) continue;      // it has no header yet
       views.add(view);
       const win = windowOf(leaf);
+      this.addStudio(view);
       if (!shown.has(win)) shown.set(win, isPanelShown(app, win));
       // Asked again at the click: the tab may have been moved to another window by then.
       const button = this.buttons.get(view) ?? view.addAction(PANEL_ICON, '', () => void this.host.togglePanel(windowOf(view.leaf)));
       this.buttons.set(view, button);
       show(button, shown.get(win)!);
     }
-    for (const [view, button] of this.buttons) {
-      if (views.has(view)) continue;
-      button.remove();
-      this.buttons.delete(view);
+    for (const buttons of [this.buttons, this.studioButtons]) {
+      for (const [view, button] of buttons) {
+        if (views.has(view)) continue;
+        button.remove();
+        buttons.delete(view);
+      }
     }
+  }
+
+  /** The newest button stands first, so this one comes to stand to the right of the one for the panel. */
+  private addStudio(view: ItemView): void {
+    const { desk } = this.host;
+    if (!desk || this.studioButtons.has(view) || view.getViewType() === ARTIFACT_VIEW_TYPE) return;
+    this.studioButtons.set(view, view.addAction(ARTIFACT_ICON, `Open ${STUDIO}`, () => {
+      desk.openStudio(windowOf(view.leaf)).catch((e: unknown) => console.error('Side-Ask: could not open Studio', e));
+    }));
   }
 }
 

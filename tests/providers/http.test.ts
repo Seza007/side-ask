@@ -592,3 +592,181 @@ describe('pictures', () => {
     expect(messages.at(-3)!.content).toBe('Hi');
   });
 });
+
+describe('HTTP 200 empty responses and plain JSON errors', () => {
+  it.each([
+    ['openai-http', openaiProvider],
+    ['anthropic-http', anthropicProvider],
+    ['ollama', ollamaProvider],
+  ] as const)('%s returns bad-output on empty HTTP 200 body', async (kind, provider) => {
+    const { url } = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end();
+    });
+
+    const events = await collectEvents(provider.send(makeReq(), makeCtx(makeSub({ kind, baseUrl: url }))));
+    assertSingleTerminalLast(events);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe('error');
+    if (events[0]?.type === 'error') {
+      expect(events[0].error.code).toBe('bad-output');
+      expect(events[0].error.message).toBe(`${kind} returned no usable output.`);
+    }
+  });
+
+  it.each([
+    ['openai-http', openaiProvider, 'data: [DONE]\n\n'],
+    ['anthropic-http', anthropicProvider, 'event: message_start\ndata: {"type":"message_start","message":{}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'],
+    ['ollama', ollamaProvider, JSON.stringify({ message: { role: 'assistant', content: '' }, done: true }) + '\n'],
+  ] as const)('%s returns bad-output when stream completes with no text', async (kind, provider, body) => {
+    const { url } = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(body);
+    });
+
+    const events = await collectEvents(provider.send(makeReq(), makeCtx(makeSub({ kind, baseUrl: url }))));
+    assertSingleTerminalLast(events);
+    expect(events[0]?.type).toBe('error');
+    if (events[0]?.type === 'error') {
+      expect(events[0].error.code).toBe('bad-output');
+    }
+  });
+
+  it.each([
+    ['openai-http', openaiProvider],
+    ['anthropic-http', anthropicProvider],
+    ['ollama', ollamaProvider],
+  ] as const)('%s classifies and redacts plain JSON error returned with HTTP 200', async (kind, provider) => {
+    const secret = 'proxy-secret-token-987654';
+    const { url } = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: { message: `Internal proxy quota exceeded for key ${secret}` },
+        }),
+      );
+    });
+
+    const sub = makeSub({ kind, baseUrl: url, apiKeySecretId: 'sec-1' });
+    const events = await collectEvents(provider.send(makeReq(), makeCtx(sub, { secrets: { 'sec-1': secret } })));
+    assertSingleTerminalLast(events);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe('error');
+    if (events[0]?.type === 'error') {
+      expect(events[0].error.code).toBe('no-credits');
+      expect(events[0].error.message).not.toContain(secret);
+      expect(events[0].error.detail ?? '').not.toContain(secret);
+      expect(events[0].error.detail ?? '').toContain('[REDACTED]');
+    }
+  });
+
+  it.each([
+    [
+      'openai-http',
+      openaiProvider,
+      'data: {"choices":[{"delta":{"reasoning_content":"pondering"}}]}\n\ndata: [DONE]\n\n',
+      'data: {"choices":[{"delta":{"reasoning_content":"pondering"}}]}\n\ndata: {"choices":[{"delta":{"content":"answer"}}]}\n\ndata: [DONE]\n\n',
+    ],
+    [
+      'anthropic-http',
+      anthropicProvider,
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"pondering"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"pondering"}}\n\nevent: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"answer"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ],
+    [
+      'ollama',
+      ollamaProvider,
+      JSON.stringify({ message: { role: 'assistant', thinking: 'pondering' }, done: false }) +
+        '\n' +
+        JSON.stringify({ message: { role: 'assistant', content: '' }, done: true }) +
+        '\n',
+      JSON.stringify({ message: { role: 'assistant', thinking: 'pondering' }, done: false }) +
+        '\n' +
+        JSON.stringify({ message: { role: 'assistant', content: 'answer' }, done: true }) +
+        '\n',
+    ],
+  ] as const)('%s fails with bad-output on thinking-only complete stream, but succeeds when thinking precedes text', async (kind, provider, thinkingOnlyBody, thinkingThenTextBody) => {
+    const server1 = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(thinkingOnlyBody);
+    });
+    const events1 = await collectEvents(provider.send(makeReq(), makeCtx(makeSub({ kind, baseUrl: server1.url }))));
+    assertSingleTerminalLast(events1);
+    expect(events1[0]).toEqual({ type: 'reasoning', delta: 'pondering' });
+    const last1 = events1.at(-1)!;
+    expect(last1.type).toBe('error');
+    if (last1.type === 'error') {
+      expect(last1.error.code).toBe('bad-output');
+    }
+
+    const server2 = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(thinkingThenTextBody);
+    });
+    const events2 = await collectEvents(provider.send(makeReq(), makeCtx(makeSub({ kind, baseUrl: server2.url }))));
+    assertSingleTerminalLast(events2);
+    expect(events2).toEqual([
+      { type: 'reasoning', delta: 'pondering' },
+      { type: 'text', delta: 'answer' },
+      { type: 'done', reason: 'complete' },
+    ]);
+  });
+
+  it.each([
+    [
+      'openai-http',
+      openaiProvider,
+      'data: {"choices":[{"delta":{"reasoning_content":"pondering"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n',
+    ],
+    [
+      'anthropic-http',
+      anthropicProvider,
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"pondering"}}\n\nevent: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ],
+    [
+      'ollama',
+      ollamaProvider,
+      JSON.stringify({ message: { role: 'assistant', thinking: 'pondering' }, done: false }) +
+        '\n' +
+        JSON.stringify({ message: { role: 'assistant', content: '' }, done: true, done_reason: 'length' }) +
+        '\n',
+    ],
+  ] as const)('%s keeps truncated and warns why it is empty when cut off by token limit without text', async (kind, provider, body) => {
+    const { url } = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(body);
+    });
+
+    const events = await collectEvents(provider.send(makeReq(), makeCtx(makeSub({ kind, baseUrl: url }))));
+    assertSingleTerminalLast(events);
+    expect(events).toEqual([
+      { type: 'reasoning', delta: 'pondering' },
+      { type: 'status', kind: 'warning', message: expect.stringMatching(/token limit/i) },
+      { type: 'done', reason: 'truncated' },
+    ]);
+  });
+
+  it('keeps cancelled HTTP 200 stream without text as cancelled', async () => {
+    const controller = new AbortController();
+    const { url } = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}\n\n');
+    });
+
+    const events: C.StreamEvent[] = [];
+    for await (const ev of openaiProvider.send(
+      makeReq(),
+      makeCtx(makeSub({ kind: 'openai-http', baseUrl: url }), { signal: controller.signal }),
+    )) {
+      events.push(ev);
+      if (ev.type === 'reasoning') {
+        controller.abort();
+      }
+    }
+    assertSingleTerminalLast(events);
+    expect(events).toEqual([
+      { type: 'reasoning', delta: 'thinking' },
+      { type: 'done', reason: 'cancelled' },
+    ]);
+  });
+});

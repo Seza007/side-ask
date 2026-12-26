@@ -13,6 +13,8 @@ export function openModelPicker(o: {
   anchor: HTMLElement;
   settings: C.PluginSettings;
   current: C.ModelRef | null;
+  /** The model is for long answers, see `withoutThinking`. */
+  writes?: boolean;
   onPick(ref: C.ModelRef): void;
   onToggleFavorite(ref: C.ModelRef): void;
   onRefresh(subscriptionId: string): Promise<void>;
@@ -56,7 +58,7 @@ export function openModelPicker(o: {
       };
     }),
     nothing: (query) => (query ? `No model matches “${query}”` : 'No subscription is enabled. Add one in Side-Ask settings.'),
-    onPick: ({ ref }) => o.onPick(withEffort(o.settings, ref, o.current?.effort)),
+    onPick: ({ ref }) => o.onPick(withEffort(o.settings, ref, o.current?.effort, o.writes && !(o.current && sameModel(o.current, ref)))),
     onStar: ({ ref }) => {
       const rest = favorites.filter((favorite) => !sameModel(favorite, ref));
       favorites = rest.length < favorites.length ? rest : [...favorites, { ...ref }];
@@ -87,12 +89,12 @@ export function fillEfforts(select: HTMLSelectElement, ref: C.ModelRef | null, m
   return efforts.length > 0;
 }
 
-/** The effort stored with a favorite, else the one in use, else the model's default. */
-function withEffort(settings: C.PluginSettings, ref: C.ModelRef, current: C.Effort | undefined): C.ModelRef {
+/** The effort stored with a favorite, else the one in use, else the model's default. A model that `writes` starts without thinking if it can. */
+export function withEffort(settings: C.PluginSettings, ref: C.ModelRef, current: C.Effort | undefined, writes = false): C.ModelRef {
   const sub = settings.subscriptions.find((s) => s.id === ref.subscriptionId);
   const model = sub && modelsOf(sub).find((m) => m.id === ref.modelId);
   const supported = (effort: C.Effort | undefined): effort is C.Effort => effort !== undefined && !!model?.efforts?.includes(effort);
-  const effort = [ref.effort, current, model?.defaultEffort].find(supported);
+  const effort = [ref.effort, writes ? 'off' as const : undefined, current, model?.defaultEffort].find(supported);
   return { subscriptionId: ref.subscriptionId, modelId: ref.modelId, ...(effort && { effort }) };
 }
 

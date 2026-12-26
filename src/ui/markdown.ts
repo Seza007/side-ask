@@ -154,8 +154,8 @@ function renderHidden(o: RenderOptions, nonce: string, prepared: Prepared, paren
   return { container, owner, ready };
 }
 
-/** Renders a passage of a note for the card of a citation. */
-async function renderPassage(o: RenderOptions, markdown: string, el: HTMLElement, sourcePath: string, parent: Component): Promise<void> {
+/** Renders a passage of a note for the card of a citation, or a short answer without citations. */
+export async function renderPassage(o: Omit<RenderOptions, 'el' | 'parent' | 'sourcePath'>, markdown: string, el: HTMLElement, sourcePath: string, parent: Component): Promise<void> {
   const nonce = newNonce();
   const { redraw: _, ...plain } = o;
   const { container, ready } = renderHidden({ ...plain, el, sourcePath, parent }, nonce, await takeOutDiagrams(markdown, nonce), parent);

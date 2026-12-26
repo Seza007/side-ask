@@ -136,7 +136,13 @@ export const commandcodeAdapter: C.CliAdapter = {
           const subtype = typeof parsed.subtype === 'string' ? parsed.subtype : '';
           const stopReason = typeof parsed.stopReason === 'string' ? parsed.stopReason : '';
 
-          if (subtype === 'error' || parsed.error !== undefined) {
+          // Ignore null, false, and '' on a successful result so valid output is not discarded.
+          const hasError =
+            parsed.error !== undefined &&
+            parsed.error !== null &&
+            parsed.error !== false &&
+            parsed.error !== '';
+          if (subtype === 'error' || hasError) {
             const msg = extractErrorMessage(parsed.error, 'Command Code returned an error.');
             terminalEmitted = true;
             out.push({
