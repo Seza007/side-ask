@@ -87,6 +87,7 @@ export class SideAskView extends ItemView {
   private typed = '';                   // meanwhile
   private threadPath = '';              // thread.docPath when last seen, to notice a rename
   private opening: Promise<C.Thread> | null = null;
+  private choice = 0;                   // goes up with everything that is chosen to be shown, so that the last one wins
   private reading = 0;                  // files that are on their way into a draft
   private readonly messages = new Map<string, UserMessage | AssistantMessage>();
   private stick = true;                 // follow new text; off while the user reads further up
@@ -522,6 +523,7 @@ export class SideAskView extends ItemView {
     const { typed, opening: before } = this;
     this.thread = null;                  // what is typed from now on is for the next one
     this.typed = '';
+    this.choice++;
     // The thread that it was typed for does not show up any more, but keeps it.
     if (typed) before?.then((thread) => this.addText(thread, typed), () => {});
     this.opening = opening;
@@ -539,6 +541,7 @@ export class SideAskView extends ItemView {
 
   /** For a thread that is in memory. */
   private showNow(thread: C.Thread): void {
+    this.choice++;
     this.opening = Promise.resolve(thread);
     this.showThread(thread);
   }
@@ -1160,14 +1163,14 @@ export class SideAskView extends ItemView {
   private async openThread(id: string): Promise<void> {
     const { controller } = this.host;
     this.focusComposer();
-    const { opening } = this;
+    const mine = ++this.choice;
     const thread = await controller.open(this.docPath, id);
     if (!thread) {
       new Notice('That side question could not be read');
       return;
     }
     // The user went on to another note or tab.
-    if (!this.panel || this.opening !== opening || thread.docPath !== this.docPath) return;
+    if (!this.panel || this.choice !== mine || thread.docPath !== this.docPath) return;
     const { thread: before } = this;
     const isInTheWay = before !== null && before !== thread && controller.isBlank(before.id);
     if (before && !isInTheWay) controller.openTab(before.id);
@@ -1181,12 +1184,12 @@ export class SideAskView extends ItemView {
     const { app, controller, docs, memory } = this.host;
     const { workspace } = app;
     const win = this.ownWindow();
-    const { opening } = this;
+    const mine = ++this.choice;
     if (!await controller.open(docPath, id)) {
       new Notice('That side question could not be read');
       return;
     }
-    if (!this.panel || this.opening !== opening) return;             // the user went on to something else
+    if (!this.panel || this.choice !== mine) return;             // the user went on to something else
     controller.openTab(id);
     memory.show(win, id);                // the panel follows the note, and shows this thread then
     if (docs.pinnedPath(win) !== null || !docPath) docs.pin(docPath || null, win);

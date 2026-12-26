@@ -8,6 +8,7 @@ import type { Move } from '../core/moves';
 const DEBOUNCE_MS = 500;
 /** A folder that is renamed comes as one rename for each of its notes. */
 const RELINK_MS = 1000;
+const RELINK_TRIES = 3;
 const GITIGNORE_CONTENT = '*\n';
 
 interface DocThreadsFile {
@@ -167,6 +168,7 @@ export class ThreadStore {
   private readonly renames: Array<{ from: string; move: Move }> = [];
   private relinkTimer: ReturnType<typeof setTimeout> | null = null;
   private relinking: Promise<void> = Promise.resolve();
+  private failedRelinks = 0;
 
   constructor(adapter: DataAdapter, baseDir: string) {
     this.adapter = adapter;
@@ -622,7 +624,10 @@ export class ThreadStore {
     return move;
   }
 
-  /** Writes the new paths into the threads that quote or cite a renamed note. Never rejects: the next one tries again. */
+  /**
+   * Writes the new paths into the threads that quote or cite a renamed note. Never rejects. What fails is tried again
+   * a few times, but not for ever: a new note may have the old name by then, with quotes of its own.
+   */
   private relink(): Promise<void> {
     if (this.relinkTimer !== null) clearTimeout(this.relinkTimer);
     this.relinkTimer = null;
@@ -631,24 +636,31 @@ export class ThreadStore {
       const count = this.renames.length;
       if (count === 0) return;
       const old = this.renames.map(({ from }) => JSON.stringify(from).slice(1, -1));
-      try {
-        for (const filePath of await this.listDocFiles()) {
-          await this.enqueueFile(filePath, async () => {
-            if (!(await this.runAdapterOp(() => this.adapter.exists(filePath)))) return;
-            const raw = await this.runAdapterOp(() => this.adapter.read(filePath));
-            const parsed = old.some((path) => raw.includes(path)) ? parseDocFile(raw) : null;
-            if (!parsed) return;
-            let isChanged = false;
-            for (const { move } of this.renames) {
-              for (const thread of parsed.threads) if (moveLinks(thread, move)) isChanged = true;
-            }
-            if (isChanged) await this.safeWrite(filePath, JSON.stringify(parsed, null, 2));
-          });
-        }
-        this.renames.splice(0, count);
-      } catch (err) {
+      let hasFailed = false;
+      const failed = (err: unknown): void => {
         console.error('Side-Ask: could not bring quotes of a renamed note up to date', err);
+        hasFailed = true;
+      };
+      const paths = await this.listDocFiles().catch((err: unknown) => (failed(err), []));
+      for (const filePath of paths) {
+        await this.enqueueFile(filePath, async () => {
+          if (!(await this.runAdapterOp(() => this.adapter.exists(filePath)))) return;
+          const raw = await this.runAdapterOp(() => this.adapter.read(filePath));
+          const parsed = old.some((path) => raw.includes(path)) ? parseDocFile(raw) : null;
+          if (!parsed) return;
+          let isChanged = false;
+          for (const { move } of this.renames) {
+            for (const thread of parsed.threads) if (moveLinks(thread, move)) isChanged = true;
+          }
+          if (isChanged) await this.safeWrite(filePath, JSON.stringify(parsed, null, 2));
+        }).catch(failed);
       }
+      if (hasFailed && ++this.failedRelinks < RELINK_TRIES) {
+        this.relinkTimer ??= setTimeout(() => void this.relink(), RELINK_MS);
+        return;
+      }
+      this.failedRelinks = 0;
+      this.renames.splice(0, count);
     });
     return this.relinking;
   }

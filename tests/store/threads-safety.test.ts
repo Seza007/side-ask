@@ -129,6 +129,19 @@ describe('a renamed note that is quoted in the threads of another one', () => {
     expect(stored!.docPath).toBe('other.md');
   });
 
+  it('is written in every file that can be read, and in the others a little later', async () => {
+    vi.useFakeTimers();
+    const { store, files, busy, fileOf } = await filled(quoting(), { ...quoting(), id: 'q2', docPath: 'second.md' });
+    const [path, other] = [fileOf('other.md'), fileOf('second.md')];
+    busy.read = (p) => p === path;
+    await store.renameDoc('a.md', 'b.md');
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(files.get(other)).toContain('"b.md"');
+    busy.read = nothing;
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(files.get(path)).toContain('"b.md"');
+  });
+
   it('is written before Obsidian closes', async () => {
     const { store, files, fileOf } = await filled(quoting());
     const path = fileOf('other.md');
