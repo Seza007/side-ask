@@ -1,0 +1,5 @@
+{"type":"init","session_id":"00000000-0000-4000-8000-000000000000","model":"gemini-3.5-flash"}
+{"type":"message","role":"user","content":"Say hello."}
+{"type":"message","role":"assistant","content":"Hello","delta":true}
+{"type":"message","role":"assistant","content":"!","delta":true}
+{"type":"result","status":"success","stats":{"input_tokens":120,"output_tokens":4,"cached":0}}

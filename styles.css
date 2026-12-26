@@ -1,0 +1,2881 @@
+/* Side-Ask. Every colour comes from a variable of Obsidian, so the panel changes with the theme.
+   Everything is scoped to a .side-ask* class, because the popovers live on <body>, the highlight
+   inside the note, and the settings in a modal. */
+
+/* ---------- Colours and surfaces ---------- */
+
+/* On the panel and on everything of it that lives on <body>. */
+.side-ask-ui {
+  --sa-accent: var(--interactive-accent);
+  --sa-live: var(--bold-color, var(--interactive-accent));
+  /* As text, both have to reach 4.5:1. In a light theme that takes more of the text colour. */
+  --sa-muted: color-mix(in srgb, var(--text-normal) var(--sa-muted-share), var(--background-primary));
+  --sa-accent-text: color-mix(in srgb, var(--text-accent) var(--sa-accent-share), var(--text-normal));
+  --sa-muted-share: 92%;
+  --sa-accent-share: 25%;
+  --sa-line: color-mix(in srgb, var(--text-normal) 10%, transparent);
+  --sa-line-strong: color-mix(in srgb, var(--text-normal) 14%, transparent);
+  --sa-raised: color-mix(in srgb, var(--text-normal) 5%, transparent);
+  --sa-hover: color-mix(in srgb, var(--text-normal) 9%, transparent);
+  --sa-press: color-mix(in srgb, var(--text-normal) 15%, transparent);
+  --sa-solid: color-mix(in srgb, var(--text-normal) 5%, var(--background-primary));
+  --sa-glass: color-mix(in srgb, var(--background-primary) 72%, transparent);
+  --sa-blur: blur(20px) saturate(1.4);
+  --sa-edge: rgb(255 255 255 / 0.5);
+  --sa-shadow: rgb(0 0 0 / 0.07);
+  --sa-depth: 3%;
+  --sa-tint: 6%;
+  --sa-gap: var(--size-4-2);
+  --sa-header-height: 40px;
+  --sa-tabs-height: 34px;
+  --sa-quick: 140ms ease-out;
+  /* Obsidian shows the label of whatever the pointer is over. Only controls need that. */
+  --no-tooltip: true;
+  color: var(--text-normal);
+}
+
+.theme-dark .side-ask-ui {
+  --sa-edge: rgb(255 255 255 / 0.06);
+  --sa-shadow: rgb(0 0 0 / 0.28);
+  --sa-depth: 26%;
+  --sa-tint: 16%;
+  --sa-muted-share: 70%;
+  --sa-accent-share: 100%;
+}
+
+/* Bright text can shine through from below, so the quieter text on glass needs more contrast. */
+.theme-dark .side-ask-ui .side-ask-glass,
+.theme-dark .side-ask-ui.side-ask-popover {
+  --sa-muted: color-mix(in srgb, var(--text-normal) 84%, var(--background-primary));
+}
+
+/* A popover has to be readable over any note, so less of it shines through. */
+.side-ask-popover,
+.side-ask-threads {
+  --sa-glass: color-mix(in srgb, var(--background-primary) 80%, transparent);
+}
+
+.side-ask-ui.is-solid,
+.side-ask-ui.is-solid .side-ask-threads {
+  --sa-glass: var(--sa-solid);
+  --sa-blur: none;
+}
+
+.side-ask-glass,
+.side-ask-popover {
+  border: 1px solid var(--sa-line-strong);
+  border-radius: var(--radius-l);
+  background: var(--sa-glass);
+  backdrop-filter: var(--sa-blur);
+  box-shadow: inset 0 1px 0 var(--sa-edge), 0 6px 20px var(--sa-shadow);
+}
+
+.side-ask-ui :is(button, a, select) {
+  --no-tooltip: false;
+}
+
+/* Some themes let every button grow on hover, and slowly. */
+.side-ask-ui button:is(*, :hover) {
+  transform: none;
+  transition: background-color var(--sa-quick), border-color var(--sa-quick), color var(--sa-quick);
+}
+
+.side-ask-ui button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.side-ask-ui :is(button, select, summary, input, [tabindex]):focus-visible,
+.side-ask-error-card :is(button, summary, pre):focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+.side-ask-unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.side-ask-rendering {
+  position: absolute;
+  inset-inline: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* ---------- Panel layout ---------- */
+
+/* Lighter at the top and darker at the bottom, like water. The theme's own background stays visible. */
+.view-content.side-ask {
+  --sa-below: var(--sa-gap);
+  position: relative;
+  isolation: isolate;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  background-image: linear-gradient(to bottom,
+    color-mix(in srgb, var(--color-blue) var(--sa-tint), transparent),
+    transparent 45%,
+    color-mix(in srgb, black var(--sa-depth), transparent));
+  font-size: var(--font-ui-medium);
+  container-type: inline-size;
+}
+
+/* The tabs are a second row in the header. All that leaves room for the header leaves room for them too. */
+.view-content.side-ask.has-tabs {
+  --sa-header-height: calc(40px + var(--sa-tabs-height));
+}
+
+/* Obsidian's status bar floats over the bottom right corner, which would cover the send button. */
+.workspace-split.mod-right-split > .workspace-tabs:last-child .view-content.side-ask {
+  --sa-below: calc(28px + var(--size-4-2));
+}
+
+/* The panel has its own header. In a pop-out window there would be two. */
+.workspace-leaf-content[data-type='side-ask-view'] > .view-header {
+  display: none;
+}
+
+.side-ask-messages {
+  position: absolute;
+  inset: 0;
+  padding: calc(var(--sa-header-height) + 2 * var(--sa-gap) + var(--size-4-2)) var(--size-4-4)
+    calc(var(--sa-composer-height, 0px) + var(--sa-below) + var(--size-4-5));
+  scroll-padding: calc(var(--sa-header-height) + 3 * var(--sa-gap)) 0 calc(var(--sa-composer-height, 0px) + var(--sa-below) + var(--sa-gap));
+  overflow-y: auto;
+  /* Text fades away below the glass, so that nothing of it shows on the far side. */
+  mask-image: linear-gradient(to bottom,
+    transparent var(--sa-gap), black calc(var(--sa-gap) + var(--size-4-5)),
+    black calc(100% - var(--sa-below) - var(--size-4-8)), transparent calc(100% - var(--sa-below)));
+}
+
+.side-ask-messages::-webkit-scrollbar-track {
+  margin-block: calc(var(--sa-header-height) + 2 * var(--sa-gap)) calc(var(--sa-composer-height, 0px) + var(--sa-below) + var(--sa-gap));
+}
+
+.side-ask-ui .side-ask-messages:focus-visible {
+  outline-offset: -2px;
+}
+
+.side-ask-message {
+  position: relative;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.side-ask-message + .side-ask-message-assistant {
+  margin-top: var(--size-4-4);
+}
+
+.side-ask-message + .side-ask-message-user {
+  margin-top: var(--size-4-8);
+}
+
+/* A new answer is on its way to take its place. */
+.side-ask-message.is-outdated {
+  opacity: 0.55;
+}
+
+/* ---------- Header ---------- */
+
+.side-ask-header {
+  position: absolute;
+  z-index: 2;
+  inset: var(--sa-gap) var(--sa-gap) auto;
+  box-sizing: border-box;
+  height: var(--sa-header-height);
+}
+
+.side-ask-header-row {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  height: 38px;
+  padding-inline: var(--size-2-3);
+}
+
+.side-ask-title {
+  flex: 1;
+  min-width: 0;
+  padding-inline-start: var(--size-2-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+}
+
+.side-ask-ui button.side-ask-icon {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  box-shadow: none;
+  color: var(--sa-muted);
+  cursor: var(--cursor-link);
+  --icon-size: var(--icon-s);
+}
+
+.side-ask-ui button.side-ask-icon:is(:hover, [aria-expanded='true']) {
+  background: var(--sa-hover);
+  color: var(--text-normal);
+}
+
+.side-ask-ui button.side-ask-icon:active {
+  background: var(--sa-press);
+}
+
+.side-ask-ui button.side-ask-icon.is-active {
+  color: var(--sa-accent);
+}
+
+.side-ask-ui button.side-ask-icon.is-active svg {
+  fill: currentColor;
+}
+
+/* The button in the header of a note. The icon next to it that is on has the same colour. */
+.view-action.side-ask-toggle.is-active {
+  color: var(--icon-color-active);
+}
+
+.side-ask-badge {
+  flex: none;
+  padding: 0 var(--size-2-3);
+  border: 1px solid var(--background-modifier-border-hover);
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.side-ask-ui .side-ask-badge {
+  border-color: var(--sa-line-strong);
+  color: var(--sa-muted);
+}
+
+/* In a narrow panel the badges give way, not the buttons. */
+.side-ask-header .side-ask-badge {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-ask-ui .side-ask-badge.mod-warning {
+  flex-shrink: 0.02;                    /* the last one to give way, because something can be lost */
+  border-color: var(--text-warning);
+  color: var(--text-warning);
+}
+
+/* ---------- Tabs ---------- */
+
+.side-ask-tabs {
+  --sa-fade-start: 0px;
+  --sa-fade-end: 0px;
+  position: relative;
+  display: flex;
+  gap: var(--size-2-1);
+  box-sizing: border-box;
+  height: var(--sa-tabs-height);
+  padding: 0 var(--size-2-3) var(--size-2-3);
+  overflow: auto hidden;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right,
+    transparent, black var(--sa-fade-start), black calc(100% - var(--sa-fade-end)), transparent);
+}
+
+.side-ask-tabs.is-cut-start { --sa-fade-start: 24px; }
+.side-ask-tabs.is-cut-end { --sa-fade-end: 24px; }
+
+.side-ask-tab {
+  position: relative;
+  flex: 1 1 150px;
+  display: flex;
+  min-width: 104px;
+  max-width: 190px;
+  border-radius: var(--radius-m);
+  transition: background-color var(--sa-quick);
+}
+
+.side-ask-tab:hover {
+  background: var(--sa-raised);
+}
+
+.side-ask-tab.is-active {
+  background: var(--sa-hover);
+  box-shadow: inset 0 0 0 1px var(--sa-line);
+}
+
+/* A line between two tabs, unless one of them has an area of its own. */
+.side-ask-tab:not(.is-active, :hover) + .side-ask-tab:not(.is-active, :hover)::before {
+  content: '';
+  position: absolute;
+  inset-block: 7px;
+  inset-inline-start: calc(-1 * var(--size-2-1));
+  width: 1px;
+  background: var(--sa-line-strong);
+}
+
+.side-ask-ui button.side-ask-tab-open {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--size-2-3);
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--size-2-3) 0 var(--size-4-2);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: none;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  cursor: var(--cursor-link);
+}
+
+.side-ask-ui :is(.side-ask-tab:hover, .side-ask-tab.is-active) button.side-ask-tab-open {
+  color: var(--text-normal);
+}
+
+.side-ask-ui button.side-ask-tab-open:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The end of a long title fades out. On the tab that has its Close button, it does so before that. */
+.side-ask-tab-text {
+  --sa-tab-close: 0px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: start;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, black calc(100% - var(--sa-tab-close) - 14px), transparent calc(100% - var(--sa-tab-close)));
+}
+
+.side-ask-tab:is(:hover, .is-active) .side-ask-tab-text {
+  --sa-tab-close: 16px;
+}
+
+.side-ask-ui button.side-ask-icon.side-ask-tab-close {
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-end: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-s);
+  opacity: 0;
+  --icon-size: 12px;
+}
+
+.side-ask-ui .side-ask-tab:is(:hover, .is-active) .side-ask-tab-close {
+  opacity: 1;
+}
+
+/* ---------- News of threads ---------- */
+
+/* A ring while an answer is coming, a dot for a new one, and an icon if there is none. */
+.side-ask-news,
+.side-ask-live-dot,
+.side-ask-ui button.side-ask-icon:is(.is-live, .is-new)::after {
+  flex: none;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.side-ask-news.is-answering,
+.side-ask-live-dot,
+.side-ask-ui button.side-ask-icon.is-live::after {
+  border: 2px solid var(--sa-live);
+  animation: side-ask-breathe 1.6s ease-in-out infinite;
+}
+
+.side-ask-news.is-answered,
+.side-ask-ui button.side-ask-icon.is-new::after {
+  background: var(--sa-accent);
+}
+
+.side-ask-news.is-failed {
+  display: inline-flex;
+  width: auto;
+  height: auto;
+  color: var(--text-warning);
+  --icon-size: 13px;
+}
+
+.side-ask-ui button.side-ask-icon:is(.is-live, .is-new)::after {
+  content: '';
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+}
+
+@keyframes side-ask-breathe {
+  50% { opacity: 0.35; }
+}
+
+/* ---------- All side questions ---------- */
+
+.side-ask-threads {
+  position: absolute;
+  z-index: 3;
+  inset: calc(var(--sa-header-height) + 2 * var(--sa-gap) - var(--size-2-1)) var(--sa-gap) auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  max-width: 380px;
+  max-height: min(70%, 460px);
+  margin-inline-start: auto;
+  overflow: hidden;
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-threads-list {
+  min-height: 0;
+  padding: var(--size-2-2);
+  overflow-y: auto;
+}
+
+.side-ask-ui input:is(.side-ask-threads-search, .side-ask-thread-name, .side-ask-picker-search) {
+  flex: none;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 var(--size-4-2);
+  border: 1px solid var(--sa-line-strong);
+  border-radius: var(--radius-m);
+  background: var(--sa-raised);
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-ui input::placeholder,
+.side-ask-ui textarea::placeholder {
+  color: var(--sa-muted);
+}
+
+.side-ask-ui input.side-ask-threads-search {
+  margin: var(--size-4-2) var(--size-4-2) var(--size-2-1);
+}
+
+.side-ask-ui input.side-ask-thread-name {
+  flex: 1;
+  height: 44px;
+  min-width: 0;
+}
+
+.side-ask-threads-heading,
+.side-ask-threads-empty {
+  padding: var(--size-2-3) var(--size-4-2);
+  color: var(--sa-muted);
+}
+
+.side-ask-threads-heading {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding-block: 0;
+  padding-inline-end: 0;
+  font-size: var(--font-ui-smaller);
+}
+
+.side-ask-thread + .side-ask-threads-heading {
+  margin-top: var(--size-2-2);
+  border-top: 1px solid var(--sa-line);
+  padding-top: var(--size-2-2);
+}
+
+.side-ask-threads-heading-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-ask-ui button.side-ask-threads-all {
+  display: block;
+  margin-top: var(--size-2-2);
+}
+
+.side-ask-threads-empty .side-ask-action {
+  display: block;
+  margin-inline-start: calc(-1 * var(--size-2-3));
+}
+
+.side-ask-thread {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-m);
+  transition: background-color var(--sa-quick);
+}
+
+.side-ask-thread:is(:hover, :focus-within) {
+  background: var(--sa-hover);
+}
+
+.side-ask-ui button.side-ask-thread-open {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--size-4-2);
+  min-width: 0;
+  height: auto;
+  min-height: 44px;
+  padding: var(--size-2-2) var(--size-4-2);
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: inherit;
+  font-weight: var(--font-normal);
+  text-align: start;
+  white-space: normal;
+  cursor: var(--cursor-link);
+}
+
+.side-ask-thread-open[aria-current] .side-ask-thread-title {
+  color: var(--sa-accent-text);
+  font-weight: var(--font-semibold);
+}
+
+.side-ask-thread-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.side-ask-thread-title,
+.side-ask-thread-detail {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+.side-ask-thread-detail {
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+/* ---------- Nothing to show yet ---------- */
+
+.side-ask-empty {
+  max-width: 30ch;
+  margin: var(--size-4-12) auto;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.side-ask-empty-title {
+  margin-bottom: var(--size-2-2);
+  color: var(--text-normal);
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+}
+
+.side-ask-onboarding {
+  position: absolute;
+  inset: calc(var(--sa-header-height) + 2 * var(--sa-gap)) var(--sa-gap) auto;
+  max-height: calc(100% - var(--sa-header-height) - 3 * var(--sa-gap));
+  box-sizing: border-box;
+  padding: var(--size-4-4);
+  overflow-y: auto;
+  border: 1px solid var(--sa-line);
+  border-radius: var(--radius-l);
+  background: var(--sa-raised);
+}
+
+.side-ask-onboarding-title {
+  font-weight: var(--font-semibold);
+}
+
+.side-ask-onboarding p {
+  margin: var(--size-4-2) 0 0;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-onboarding p.side-ask-onboarding-status {
+  color: var(--text-normal);
+}
+
+.side-ask-onboarding-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  margin-top: var(--size-4-4);
+}
+
+/* ---------- Questions ---------- */
+
+.side-ask-message-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.side-ask-bubble {
+  position: relative;
+  box-sizing: border-box;
+  max-width: 88%;
+  padding: var(--size-4-2) var(--size-4-3);
+  border: 1px solid var(--sa-line);
+  border-radius: var(--radius-l);
+  background: var(--sa-raised);
+}
+
+.is-editing > .side-ask-bubble {
+  width: 88%;
+  border-color: var(--sa-accent);
+}
+
+.side-ask-question {
+  line-height: 1.45;
+  user-select: text;
+  white-space: pre-wrap;
+}
+
+.side-ask-ui textarea.side-ask-question-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  max-height: 40vh;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  resize: none;
+}
+
+.side-ask-used-skills {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  margin-top: var(--size-2-2);
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.side-ask-used-skills-icon,
+.side-ask-chip-icon {
+  flex: none;
+  display: inline-flex;
+  --icon-size: var(--icon-xs);
+}
+
+.side-ask-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-2-3);
+  margin-bottom: var(--size-2-3);
+}
+
+.side-ask-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-ask-ui button.side-ask-thumbnail {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--sa-line);
+  border-radius: var(--radius-m);
+  background: transparent;
+  box-shadow: none;
+  cursor: zoom-in;
+}
+
+.side-ask-ui button.side-ask-thumbnail:hover {
+  border-color: var(--sa-accent);
+}
+
+.side-ask-thumbnail img {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+}
+
+.side-ask-picture {
+  width: fit-content;
+  max-width: 92vw;
+}
+
+.side-ask-picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 78vh;
+  margin-inline: auto;
+}
+
+/* A passage that was sent with the question. */
+.side-ask-ui button.side-ask-quote {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  width: 100%;
+  height: auto;
+  margin-bottom: var(--size-2-3);
+  padding: var(--size-2-1) var(--size-4-2);
+  border: 0;
+  border-inline-start: 2px solid var(--sa-line-strong);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-normal);
+  text-align: start;
+  cursor: var(--cursor-link);
+}
+
+.side-ask-ui button.side-ask-quote:hover {
+  border-color: var(--sa-accent);
+  background: var(--sa-hover);
+  color: var(--text-normal);
+}
+
+.side-ask-quote-text,
+.side-ask-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-ask-quote-label,
+.side-ask-chip-label {
+  color: var(--sa-accent-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.side-ask-quote-label {
+  flex: none;
+}
+
+/* ---------- Answers: reasoning, progress, outcome, actions ---------- */
+
+.side-ask-message-author {
+  margin-bottom: var(--size-2-2);
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.side-ask-message-body {
+  position: relative;
+}
+
+.side-ask-reasoning {
+  margin-bottom: var(--size-4-2);
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-reasoning summary {
+  width: fit-content;
+  border-radius: var(--radius-s);
+  cursor: var(--cursor-link);
+}
+
+.side-ask-reasoning summary:hover {
+  color: var(--text-normal);
+}
+
+.side-ask-reasoning-text {
+  max-height: 280px;
+  margin-top: var(--size-2-2);
+  padding-inline-start: var(--size-4-3);
+  overflow-y: auto;
+  border-inline-start: 2px solid var(--sa-line);
+  user-select: text;
+  white-space: pre-wrap;
+}
+
+.side-ask-working {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--size-4-2);
+  min-height: 24px;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+}
+
+/* Keeps its space, so that the text does not jump when it comes and goes. */
+.side-ask-working.is-quiet {
+  visibility: hidden;
+}
+
+.side-ask-working-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.side-ask-working-status {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.side-ask-working-status:empty {
+  display: none;
+}
+
+.side-ask-outcome {
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-message-body:not(:empty) + .side-ask-message-footer > :is(.side-ask-outcome, .side-ask-error-card) {
+  margin-top: var(--size-4-2);
+}
+
+.side-ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-2-1);
+  margin-top: var(--size-2-2);
+}
+
+/* The words of the first button line up with the answer. */
+.side-ask-message-footer > .side-ask-actions {
+  margin-inline-start: calc(-1 * var(--size-4-2));
+}
+
+.side-ask-ui button.side-ask-action {
+  height: 26px;
+  padding: 0 var(--size-4-2);
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  box-shadow: none;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  cursor: var(--cursor-link);
+}
+
+.side-ask-ui button.side-ask-action:hover {
+  background: var(--sa-hover);
+  color: var(--text-normal);
+}
+
+.side-ask-ui button.side-ask-action:active {
+  background: var(--sa-press);
+}
+
+.side-ask-ui button.side-ask-action.mod-primary {
+  background: var(--sa-accent);
+  color: var(--text-on-accent);
+}
+
+/* ---------- Composer ---------- */
+
+.side-ask-composer {
+  position: absolute;
+  z-index: 2;
+  inset: auto var(--sa-gap) var(--sa-below);
+  box-sizing: border-box;
+  max-height: calc(100% - var(--sa-header-height) - 4 * var(--sa-gap));
+  padding: var(--size-4-2);
+  overflow-y: auto;
+}
+
+.side-ask-composer:has(.side-ask-input:focus) {
+  border-color: var(--sa-accent);
+}
+
+.side-ask-presets {
+  display: flex;
+  gap: var(--size-2-3);
+}
+
+.side-ask-ui button.side-ask-preset {
+  flex: 0 1 auto;
+  display: block;
+  min-width: 0;
+  height: 24px;
+  padding: 0 var(--size-4-2);
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: var(--sa-raised);
+  box-shadow: none;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: var(--cursor-link);
+}
+
+.side-ask-ui button.side-ask-preset:hover:enabled {
+  background: var(--sa-hover);
+  color: var(--text-normal);
+}
+
+.side-ask-ui button.side-ask-preset:active:enabled {
+  background: var(--sa-press);
+}
+
+/* One line only. The skill menu has all of them. */
+.side-ask-ui button.side-ask-preset:nth-child(n + 3) {
+  display: none;
+}
+
+@container (min-width: 360px) {
+  .side-ask-ui button.side-ask-preset:nth-child(3) { display: block; }
+}
+
+@container (min-width: 470px) {
+  .side-ask-ui button.side-ask-preset:nth-child(4) { display: block; }
+}
+
+@container (min-width: 600px) {
+  .side-ask-ui button.side-ask-preset:nth-child(5) { display: block; }
+}
+
+@container (min-width: 720px) {
+  .side-ask-ui button.side-ask-preset:nth-child(6) { display: block; }
+}
+
+.side-ask-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-2-2);
+  max-height: 96px;
+  margin-top: var(--size-4-2);
+  overflow-y: auto;
+}
+
+.side-ask-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-3);
+  box-sizing: border-box;
+  max-width: 100%;
+  padding-inline-start: var(--size-4-2);
+  border: 1px solid var(--sa-line);
+  border-radius: var(--radius-m);
+  background: var(--sa-raised);
+  font-size: var(--font-ui-smaller);
+}
+
+.side-ask-chip-label {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-ask-chip.is-skill .side-ask-chip-label {
+  max-width: 24ch;
+  color: var(--text-normal);
+}
+
+.side-ask-chip-icon,
+.side-ask-chip-text {
+  color: var(--sa-muted);
+}
+
+.side-ask-chip-text {
+  max-width: 24ch;
+}
+
+.side-ask-chip.is-attachment .side-ask-chip-label {
+  max-width: 20ch;
+  color: var(--text-normal);
+}
+
+.side-ask-chip.is-attachment:has(.side-ask-chip-picture) {
+  padding-inline-start: var(--size-2-1);
+}
+
+.side-ask-chip-picture {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-block: var(--size-2-1);
+  border-radius: var(--radius-s);
+  object-fit: cover;
+}
+
+.side-ask-chip.is-reading {
+  padding: var(--size-2-1) var(--size-4-2);
+  color: var(--sa-muted);
+}
+
+.side-ask-composer.is-drop {
+  border-color: var(--sa-accent);
+  outline: 2px solid var(--sa-accent);
+  outline-offset: -2px;
+}
+
+.side-ask-ui .side-ask-chip button.side-ask-icon {
+  width: 22px;
+  height: 22px;
+  --icon-size: var(--icon-xs);
+}
+
+.side-ask-ui textarea.side-ask-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 52px;
+  max-height: 200px;
+  padding: var(--size-4-2) var(--size-2-2) var(--size-2-2);
+  overflow-y: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: inherit;
+  line-height: 1.45;
+  resize: none;
+}
+
+.side-ask-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  margin-top: var(--size-2-1);
+}
+
+.side-ask-ui :is(button.side-ask-model, .side-ask-effort) {
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-m);
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  cursor: var(--cursor-link);
+}
+
+.side-ask-ui :is(button.side-ask-model, .side-ask-effort):is(:hover, [aria-expanded='true']) {
+  background-color: var(--sa-hover);
+  color: var(--text-normal);
+}
+
+.side-ask-ui button.side-ask-model {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  min-width: 0;
+  padding: 0 var(--size-2-3);
+}
+
+.side-ask-model-names {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-ask-model-name {
+  color: var(--text-normal);
+}
+
+.side-ask-model-account:not(:empty)::before {
+  content: ' · ';
+}
+
+.side-ask-model-icon {
+  flex: none;
+  display: inline-flex;
+  --icon-size: var(--icon-xs);
+}
+
+.side-ask-effort {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+/* The tooltip says it too, for a panel that is too narrow for the word. */
+.side-ask-effort-label {
+  display: none;
+  padding-inline-start: var(--size-2-3);
+}
+
+@container (min-width: 340px) {
+  .side-ask-effort-label { display: inline; }
+}
+
+.side-ask-ui .side-ask-effort select {
+  height: 100%;
+  padding: 0 var(--size-4-5) 0 var(--size-2-3);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: inherit;
+  font-weight: inherit;
+  cursor: inherit;
+}
+
+.side-ask-effort option {
+  background-color: var(--background-primary);
+}
+
+.side-ask-effort > .side-ask-model-icon {
+  position: absolute;
+  inset-inline-end: var(--size-2-2);
+  pointer-events: none;
+}
+
+/* In a very narrow panel the name of the model needs the room more than the arrows do. */
+@container (max-width: 300px) {
+  .side-ask-toolbar { gap: 0; }
+  .side-ask-toolbar .side-ask-model-icon { display: none; }
+  .side-ask-ui .side-ask-toolbar button.side-ask-model { padding: 0 var(--size-2-2); }
+  .side-ask-ui .side-ask-effort select { padding: 0 var(--size-2-2); }
+}
+
+.side-ask-ui button.side-ask-send {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: var(--sa-accent);
+  box-shadow: none;
+  color: var(--text-on-accent);
+  cursor: var(--cursor-link);
+  --icon-size: var(--icon-s);
+}
+
+.side-ask-ui button.side-ask-send:hover:enabled {
+  background: color-mix(in srgb, var(--sa-accent) 86%, var(--text-normal));
+}
+
+.side-ask-ui button.side-ask-send:is(:disabled, .is-stop) {
+  background: var(--sa-hover);
+  color: var(--text-normal);
+}
+
+.side-ask-ui button.side-ask-send.is-stop:hover {
+  background: var(--sa-press);
+}
+
+.side-ask-ui button.side-ask-send.is-stop svg {
+  fill: currentColor;
+}
+
+.side-ask-ui button.side-ask-jump {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  inset-block-end: calc(var(--sa-composer-height, 0px) + var(--sa-below) + var(--sa-gap));
+  width: 32px;
+  height: 32px;
+  margin-inline: auto;
+  border: 1px solid var(--sa-line-strong);
+  border-radius: 50%;
+  background: var(--sa-glass);
+  box-shadow: inset 0 1px 0 var(--sa-edge), 0 4px 12px var(--sa-shadow);
+  color: var(--text-normal);
+}
+
+/* ---------- Rendered answers ---------- */
+
+.side-ask-markdown {
+  overflow-wrap: anywhere;
+  text-align: start;
+  user-select: text;
+}
+
+.side-ask .side-ask-markdown > :first-child {
+  margin-block-start: 0;
+}
+
+.side-ask .side-ask-markdown > :last-child {
+  margin-block-end: 0;
+}
+
+.side-ask-markdown + .side-ask-markdown {
+  margin-block-start: var(--p-spacing);
+}
+
+.side-ask .side-ask-markdown :is(p, li, h1, h2, h3, h4, h5, h6) {
+  text-align: start;
+}
+
+/* The headings of a note are too large for a narrow panel, and not every one needs a line below it. */
+.side-ask .side-ask-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 1.2em 0.4em;
+  padding: 0;
+  border: 0;
+  font-size: 1em;
+  line-height: 1.35;
+  text-decoration: none;
+}
+
+.side-ask .side-ask-markdown h1 { font-size: 1.3em; }
+.side-ask .side-ask-markdown h2 { font-size: 1.2em; }
+.side-ask .side-ask-markdown h3 { font-size: 1.1em; }
+
+/* Wide content scrolls by itself, so that the panel never does. */
+.side-ask-markdown :is(pre, .math-block, mjx-container[display='true']) {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.side-ask-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+
+.side-ask-plain {
+  white-space: pre-wrap;
+}
+
+/* ---------- Citation badge ---------- */
+
+.side-ask-ui button.side-ask-cite {
+  --no-tooltip: true;                   /* it has a card of its own */
+  display: inline-block;
+  width: auto;
+  height: auto;
+  margin: 0 var(--size-2-1);
+  padding: 0 var(--size-2-2);
+  border: 1px solid var(--sa-line-strong);
+  border-radius: var(--radius-s);
+  background: var(--sa-raised);
+  box-shadow: none;
+  color: var(--sa-accent-text);
+  font-family: inherit;
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: var(--cursor-link);
+}
+
+.side-ask-ui button.side-ask-cite:hover {
+  border-color: var(--sa-accent);
+  background: var(--sa-hover);
+}
+
+.side-ask-ui button.side-ask-cite[data-status='unverified'] {
+  border-style: dashed;
+  color: var(--sa-muted);
+}
+
+/* ---------- The passage of a citation (on <body>, positioned by script) ---------- */
+
+/* Text on text cannot be read, so almost nothing shines through. */
+.side-ask-ui.side-ask-peek {
+  --sa-glass: color-mix(in srgb, var(--background-primary) 96%, transparent);
+  position: fixed;
+  z-index: var(--layer-popover);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: var(--font-ui-medium);
+}
+
+.side-ask-ui.side-ask-peek.is-solid {
+  --sa-glass: var(--sa-solid);
+}
+
+.side-ask-peek.is-loading {
+  visibility: hidden;
+  width: 420px;
+}
+
+.side-ask-peek-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  min-height: 36px;
+  padding: var(--size-2-2) var(--size-2-2) var(--size-2-2) var(--size-4-3);
+  border-bottom: 1px solid var(--sa-line);
+  background: var(--sa-raised);
+}
+
+.side-ask-peek-lines {
+  flex: none;
+  padding: 0 var(--size-2-2);
+  border: 1px solid var(--sa-line-strong);
+  border-radius: var(--radius-s);
+  color: var(--sa-accent-text);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.side-ask-peek-place {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-ask-peek-heading {
+  color: var(--text-normal);
+}
+
+.side-ask-peek-heading::before {
+  content: '›';
+  margin-inline: var(--size-2-2);
+  color: var(--sa-muted);
+}
+
+.side-ask-peek-body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--size-4-3);
+  overflow-y: auto;
+  line-height: var(--line-height-normal);
+}
+
+.side-ask-peek-body .side-ask-markdown > :first-child { margin-block-start: 0; }
+.side-ask-peek-body .side-ask-markdown > :last-child { margin-block-end: 0; }
+
+.side-ask-peek-body :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 0.6em 0.3em;
+  padding: 0;
+  border: 0;
+  font-size: 1.05em;
+}
+
+.side-ask-peek-body :is(ul, ol) {
+  margin: 0;
+  padding-inline-start: 1.5em;
+}
+
+.side-ask-peek-body li {
+  margin-inline-start: 0;
+}
+
+.side-ask-peek-quote {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--sa-accent) 22%, transparent);
+}
+
+.side-ask-peek-status {
+  flex: none;
+  padding: var(--size-4-2) var(--size-4-3);
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.side-ask-peek-body + .side-ask-peek-status {
+  border-top: 1px solid var(--sa-line);
+}
+
+.side-ask-peek-claim {
+  padding-block-start: 0;
+  font-style: italic;
+}
+
+/* ---------- Sources of a note ---------- */
+
+/* The number of sources, next to the icon that opens them. */
+.side-ask-ui button.side-ask-icon:has(.side-ask-count:not(:empty)) {
+  width: auto;
+  gap: var(--size-2-1);
+  padding: 0 var(--size-2-2);
+}
+
+.side-ask-count {
+  color: var(--sa-accent-text);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.side-ask-ui.side-ask-sources {
+  position: fixed;
+  z-index: var(--layer-popover);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-sources-heading {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-3) 0;
+  font-weight: var(--font-semibold);
+}
+
+.side-ask-sources-count {
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+}
+
+.side-ask-sources-form {
+  flex: none;
+  display: flex;
+  gap: var(--size-2-3);
+  padding: var(--size-4-2);
+}
+
+.side-ask-ui .side-ask-sources-form input.side-ask-picker-search {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.side-ask-ui button.side-ask-sources-go {
+  flex: none;
+  height: 30px;
+  min-width: 64px;
+  padding: 0 var(--size-4-3);
+  border: 0;
+  border-radius: var(--radius-m);
+  background: var(--sa-accent);
+  box-shadow: none;
+  color: var(--text-on-accent);
+  font-size: var(--font-ui-small);
+  cursor: var(--cursor-link);
+}
+
+.side-ask-ui button.side-ask-sources-go:disabled {
+  background: var(--sa-hover);
+  color: var(--text-normal);
+}
+
+.side-ask-sources-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding: 0 var(--size-4-2) var(--size-2-2) var(--size-4-3);
+  color: var(--sa-muted);
+}
+
+.side-ask-sources-status-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.side-ask-sources-list {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--size-2-2) var(--size-2-2);
+  overflow-y: auto;
+}
+
+.side-ask-sources-empty {
+  padding: var(--size-2-2) var(--size-4-2) var(--size-4-2);
+  color: var(--sa-muted);
+  line-height: 1.5;
+}
+
+.side-ask-source {
+  display: flex;
+  align-items: center;
+  padding-inline: var(--size-4-2) var(--size-2-2);
+  border-radius: var(--radius-m);
+  transition: background-color var(--sa-quick);
+}
+
+.side-ask-source:is(:hover, :focus-within) {
+  background: var(--sa-hover);
+}
+
+.side-ask-source input[type='checkbox'] {
+  flex: none;
+  margin: 0;
+}
+
+.side-ask-ui .side-ask-source-open {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--size-4-2);
+  min-width: 0;
+  height: auto;
+  min-height: 44px;
+  padding: var(--size-2-2) var(--size-4-2);
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: inherit;
+  font-weight: var(--font-normal);
+  text-align: start;
+  white-space: normal;
+}
+
+.side-ask-ui button.side-ask-source-open {
+  cursor: var(--cursor-link);
+}
+
+.side-ask-source-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--sa-muted);
+  --icon-size: var(--icon-s);
+}
+
+.side-ask-source-number {
+  margin-inline-end: var(--size-2-3);
+  color: var(--sa-accent-text);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Only the name is dimmed, so that the way to turn it on again stays easy to see. */
+.side-ask-source.is-off .side-ask-thread-title {
+  color: var(--sa-muted);
+  text-decoration: line-through;
+}
+
+.side-ask-sources-footer {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-2-1);
+  padding: var(--size-2-2);
+  border-top: 1px solid var(--sa-line);
+}
+
+.side-ask-sources-footer .side-ask-action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-3);
+}
+
+/* What an answer proposes to search for. */
+.side-ask-ui button.side-ask-find {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--size-2-3);
+  max-width: 100%;
+  height: auto;
+  min-height: 30px;
+  margin-block: var(--size-2-3);
+  padding: var(--size-2-2) var(--size-4-2);
+  border: 1px solid var(--sa-line-strong);
+  border-radius: var(--radius-m);
+  background: var(--sa-raised);
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  text-align: start;
+  white-space: normal;
+  cursor: var(--cursor-link);
+}
+
+.side-ask-ui button.side-ask-find:hover {
+  border-color: var(--sa-accent);
+  background: var(--sa-hover);
+}
+
+.side-ask-find-label {
+  flex: none;
+  color: var(--sa-accent-text);
+}
+
+.side-ask-find-words {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Diagrams in an answer ---------- */
+
+.side-ask-diagram {
+  margin-block: var(--p-spacing);
+  border: 1px solid var(--sa-line-strong);
+  border-radius: var(--radius-l);
+  background: var(--background-primary);
+  overflow: hidden;
+}
+
+.side-ask-diagram-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 34px;
+  padding: 2px var(--size-2-2) 2px var(--size-4-3);
+  border-bottom: 1px solid var(--sa-line);
+}
+
+.side-ask-diagram-name {
+  flex: 1;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+}
+
+.side-ask-ui .side-ask-diagram-bar button.side-ask-icon {
+  --icon-size: 15px;
+}
+
+.side-ask-diagram-drawing {
+  padding: var(--size-4-3);
+}
+
+/* The renderer of Obsidian takes its colours from these. The names of the hues are in core/diagram.ts. */
+.side-ask-diagram-drawing .mermaid {
+  /* It is also behind the words on a line, so that the line does not run through them. */
+  --pele-bg: var(--background-primary);
+  --pele-fg: var(--text-normal);
+  --pele-muted: var(--sa-muted);
+  --pele-line: color-mix(in srgb, var(--text-normal) 45%, var(--background-primary));
+  --pele-surface: var(--sa-solid);
+  --pele-surface-alt: color-mix(in srgb, var(--text-normal) 3%, transparent);
+  --pele-border: var(--sa-line-strong);
+  --pele-radius: 10px;
+  --pele-font: var(--font-interface);
+  /* The areas are see-through, so the text on them stays that of the theme. */
+  --pele-fg-on-light: var(--text-normal);
+  --pele-fg-on-dark: var(--text-normal);
+  margin: 0;
+  text-align: center;
+}
+
+.side-ask-diagram-wait,
+.side-ask-diagram-problem {
+  padding: var(--size-4-3);
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-diagram-wait {
+  padding-block: var(--size-4-8);
+  text-align: center;
+}
+
+.side-ask-diagram.is-broken .side-ask-redraw {
+  margin: 0 var(--size-4-2) var(--size-4-2);
+}
+
+.side-ask-diagram details {
+  padding: 0 var(--size-4-3) var(--size-4-3);
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.side-ask-diagram details pre {
+  margin: var(--size-4-2) 0 0;
+  font-size: var(--font-ui-smaller);
+}
+
+.side-ask-text-drawing {
+  margin-block: var(--p-spacing);
+}
+
+.side-ask-text-drawing pre {
+  margin-block: 0 var(--size-2-2);
+}
+
+.side-ask-ui button.side-ask-redraw {
+  border: 1px solid var(--sa-line-strong);
+}
+
+.modal.side-ask-diagram-modal {
+  display: flex;
+  flex-direction: column;
+  width: 92vw;
+  height: 88vh;
+  max-width: none;
+}
+
+.side-ask-diagram-modal .modal-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.side-ask-diagram-modal .side-ask-diagram-drawing {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+}
+
+.side-ask-diagram-modal .side-ask-diagram-drawing .mermaid {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* As large as fits. The drawing itself says that its height follows from its width. */
+.side-ask-diagram-modal .side-ask-diagram-drawing .mermaid > svg {
+  width: 100%;
+  height: 100% !important;
+}
+
+/* ---------- Highlights and notes in an answer ---------- */
+
+.side-ask-mark {
+  --sa-mark: var(--text-highlight-bg, var(--highlight-background-yellow));
+  cursor: var(--cursor-link);
+}
+
+.side-ask-mark:hover {
+  --sa-mark: color-mix(in srgb, var(--sa-accent) 34%, transparent);
+}
+
+/* A formula on a line of its own is a block, so its <span> has no area to colour. */
+.side-ask-mark:not(.math-block),
+.side-ask-mark.math-block mjx-math {
+  border-radius: 2px;
+  background: var(--sa-mark);
+  box-decoration-break: clone;
+}
+
+.side-ask-mark.has-note {
+  text-decoration: underline 2px var(--sa-accent);
+  text-underline-offset: 3px;
+}
+
+/* A line below text does not reach the parts of a formula. */
+.side-ask-mark.has-note.math-inline,
+.side-ask-mark.has-note.math-block mjx-math {
+  box-shadow: 0 2px 0 var(--sa-accent);
+}
+
+.side-ask-note {
+  position: fixed;
+  z-index: var(--layer-popover);
+  box-sizing: border-box;
+  padding: var(--size-4-2);
+  overflow-y: auto;
+}
+
+.side-ask-ui textarea.side-ask-note-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 72px;
+  padding: var(--size-2-3) var(--size-4-2);
+  border: 1px solid var(--sa-line-strong);
+  border-radius: var(--radius-m);
+  background: var(--sa-raised);
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.side-ask-ui textarea.side-ask-note-input:focus {
+  border-color: var(--sa-accent);
+}
+
+.side-ask-note-hint {
+  padding: var(--size-2-2) var(--size-4-2);
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.side-ask-note-actions {
+  display: flex;
+  justify-content: space-between;
+}
+
+.notice button.side-ask-notice-button {
+  margin-inline-start: var(--size-4-3);
+}
+
+/* ---------- Highlight after a jump ---------- */
+
+.side-ask-highlight {
+  background-color: var(--text-highlight-bg, var(--highlight-background-yellow));
+  border-radius: var(--radius-s);
+  animation: side-ask-pulse 2.4s ease-out both;
+}
+
+@keyframes side-ask-pulse {
+  0%, 55% { background-color: var(--text-highlight-bg, var(--highlight-background-yellow)); }
+  100% { background-color: transparent; }
+}
+
+/* ---------- Error card ---------- */
+
+.side-ask-error-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  min-width: 0;
+  padding: var(--size-4-3);
+  border: 1px solid var(--background-modifier-error);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-error-card p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.side-ask-error-message {
+  color: var(--text-normal);
+  user-select: text;
+}
+
+.side-ask-error-hint {
+  color: var(--text-muted);
+}
+
+.side-ask-error-card button.side-ask-error-fix {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--input-height);
+  white-space: normal;
+  cursor: var(--cursor-link);
+}
+
+.side-ask-error-command {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  max-width: 100%;
+}
+
+.side-ask-error-command code {
+  min-width: 0;
+  padding: var(--size-2-1) var(--size-2-3);
+  border-radius: var(--radius-s);
+  background: var(--code-background);
+  color: var(--code-normal);
+  font-family: var(--font-monospace);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.side-ask-error-command button {
+  flex: none;
+}
+
+.side-ask-error-detail {
+  align-self: stretch;
+  min-width: 0;
+}
+
+.side-ask-error-detail summary {
+  color: var(--text-muted);
+  cursor: var(--cursor-link);
+}
+
+.side-ask-error-detail pre {
+  max-height: 200px;
+  margin: var(--size-4-2) 0 0;
+  padding: var(--size-4-2);
+  overflow: auto;
+  border-radius: var(--radius-s);
+  background: var(--code-background);
+  color: var(--code-normal);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* ---------- Searchable lists (on <body>, positioned by script) ---------- */
+
+.side-ask-picker {
+  position: fixed;
+  z-index: var(--layer-popover);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-ui input.side-ask-picker-search {
+  margin: var(--size-4-2);
+}
+
+.side-ask-picker-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--size-2-2) var(--size-2-2);
+}
+
+.side-ask-picker-group + .side-ask-picker-group {
+  margin-top: var(--size-2-2);
+  padding-top: var(--size-2-2);
+  border-top: 1px solid var(--sa-line);
+}
+
+.side-ask-picker-header {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  min-height: 28px;
+  padding-inline-start: var(--size-4-2);
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.side-ask-picker-header-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.side-ask-picker-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-m);
+}
+
+.side-ask-picker-row.is-active {
+  background: var(--sa-hover);
+}
+
+.side-ask-picker-option {
+  flex: 1;
+  min-width: 0;
+  padding: var(--size-2-3) var(--size-4-2);
+  line-height: 1.4;
+  cursor: var(--cursor-link);
+}
+
+.side-ask-picker-label {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.side-ask-picker-detail {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  overflow-wrap: anywhere;
+}
+
+.side-ask-picker-option[aria-selected='true'] .side-ask-picker-label {
+  font-weight: var(--font-semibold);
+}
+
+.side-ask-picker-check {
+  flex: none;
+  display: inline-flex;
+  padding-inline: var(--size-2-2);
+  color: var(--sa-accent);
+  --icon-size: var(--icon-s);
+}
+
+.side-ask-ui button.side-ask-picker-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  box-shadow: none;
+  color: var(--sa-muted);
+  cursor: var(--cursor-link);
+  --icon-size: var(--icon-xs);
+}
+
+.side-ask-ui button.side-ask-picker-icon:hover {
+  background: var(--sa-hover);
+  color: var(--text-normal);
+}
+
+.side-ask-ui button.side-ask-picker-star[aria-pressed='true'] {
+  color: var(--sa-accent);
+}
+
+.side-ask-ui button.side-ask-picker-star[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+
+.side-ask-ui button.is-loading svg {
+  animation: side-ask-spin 1s linear infinite;
+}
+
+@keyframes side-ask-spin {
+  to { transform: rotate(360deg); }
+}
+
+.side-ask-picker-note,
+.side-ask-picker-empty {
+  padding: var(--size-2-3) var(--size-4-2);
+  color: var(--sa-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Buttons next to a selection (on <body>, positioned by script) ---------- */
+
+.side-ask-selection-btn {
+  position: fixed;
+  z-index: var(--layer-popover);
+  display: flex;
+  gap: var(--size-2-1);
+  padding: var(--size-2-1);
+  user-select: none;
+}
+
+.side-ask-ui.side-ask-selection-btn button {
+  height: 28px;
+  padding: 0 var(--size-4-2);
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-normal);
+  cursor: var(--cursor-link);
+}
+
+.side-ask-ui.side-ask-selection-btn button:hover {
+  background: var(--sa-hover);
+}
+
+.side-ask-ui.side-ask-selection-btn button:active {
+  background: var(--sa-press);
+}
+
+/* ---------- Settings tab and modals (outside .side-ask) ---------- */
+
+:is(.side-ask-settings, .side-ask-modal) :is(.setting-item-name, .side-ask-detect-name) .side-ask-badge {
+  display: inline-block;
+  margin-inline-start: var(--size-4-2);
+  font-weight: var(--font-normal);
+}
+
+.side-ask-badge.side-ask-badge-warning {
+  border-color: var(--text-warning);
+  color: var(--text-warning);
+}
+
+.side-ask-subscription-list {
+  margin-bottom: var(--size-4-6);
+}
+
+.side-ask-settings .side-ask-empty {
+  max-width: none;
+  margin: var(--size-4-4) 0;
+  color: var(--text-muted);
+}
+
+.side-ask-subscription {
+  margin-bottom: var(--size-4-2);
+}
+
+/* Four buttons and a toggle: they go below the name, and wrap where the tab is narrow. */
+.side-ask-subscription > .setting-item {
+  flex-wrap: wrap;
+  margin-bottom: 0;
+}
+
+.side-ask-subscription > .setting-item > .setting-item-info {
+  flex: 1 1 100%;
+  margin-inline-end: 0;
+}
+
+.side-ask-subscription > .setting-item > .setting-item-control {
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.side-ask-subscription > .setting-item > .setting-item-control > .checkbox-container {
+  margin-inline-start: auto;
+}
+
+.side-ask-subscription-error:not(:empty) {
+  margin-top: var(--size-4-2);
+}
+
+.side-ask-status {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  overflow-wrap: anywhere;
+}
+
+.side-ask-status.side-ask-status-ok {
+  color: var(--text-success);
+}
+
+.side-ask-status.side-ask-status-error {
+  color: var(--text-error);
+}
+
+.side-ask-status-detail {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow-wrap: anywhere;
+}
+
+.side-ask-counter {
+  margin-top: var(--size-2-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.side-ask-field-error,
+.side-ask-field-warning {
+  margin: var(--size-4-2) 0;
+  font-size: var(--font-ui-small);
+  overflow-wrap: anywhere;
+}
+
+.side-ask-field-error {
+  color: var(--text-error);
+}
+
+.side-ask-field-warning {
+  color: var(--text-warning);
+}
+
+.side-ask-field-error:empty,
+.side-ask-field-warning:empty {
+  display: none;
+}
+
+/* One item per line: the text area takes the full width below its description. */
+.setting-item.side-ask-lines-setting {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.side-ask-lines-setting > .setting-item-info {
+  margin-inline-end: 0;
+}
+
+.side-ask-lines-setting > .setting-item-control {
+  width: 100%;
+}
+
+.side-ask-lines-setting > .setting-item-control > textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+}
+
+/* ---------- Skill library ---------- */
+
+.side-ask-library {
+  margin-bottom: var(--size-4-6);
+  border: 1px solid var(--sa-line-strong);
+  border-radius: var(--radius-l);
+  background: var(--sa-raised);
+  overflow: hidden;
+}
+
+.side-ask-library-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--size-4-2);
+  padding: var(--size-4-3);
+}
+
+.side-ask-library-label {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: var(--size-2-2);
+  min-width: 0;
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-library-label > input[type='search'] {
+  width: 100%;
+}
+
+.side-ask-library-count {
+  padding: 0 var(--size-4-3) var(--size-4-2);
+  border-bottom: 1px solid var(--sa-line-strong);
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+.side-ask-library-rows {
+  max-height: min(420px, 55vh);
+  overflow-y: auto;
+}
+
+.side-ask-library-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-3);
+}
+
+.side-ask-library-row + .side-ask-library-row {
+  border-top: 1px solid var(--sa-line);
+}
+
+.side-ask-library-row:hover {
+  background: var(--sa-raised);
+}
+
+.side-ask-library-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.side-ask-library-name {
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+  overflow-wrap: anywhere;
+}
+
+.side-ask-library-name > .side-ask-badge {
+  display: inline-block;
+  margin-inline-start: var(--size-4-2);
+  font-weight: var(--font-normal);
+}
+
+.side-ask-library-detail {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  overflow-wrap: anywhere;
+}
+
+.side-ask-library-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding: var(--size-4-8) var(--size-4-4);
+  text-align: center;
+}
+
+/* ---------- Subscription form ---------- */
+
+.side-ask-form,
+.side-ask-form-fields,
+.side-ask-form-section {
+  min-width: 0;
+}
+
+/* The first row of a block would lose its divider, because Obsidian removes it from a first child. */
+.side-ask-form :is(.side-ask-form-fields, .side-ask-form-section) > .setting-item:not(.setting-item-heading):first-child {
+  padding-top: var(--size-4-4);
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.side-ask-form :is(.side-ask-form-fields, .side-ask-form-section) > .setting-item:not(.setting-item-heading):last-child {
+  padding-bottom: var(--size-4-4);
+}
+
+.side-ask-form .setting-item.setting-item-heading {
+  margin-top: var(--size-4-4);
+  padding-inline: 0;
+}
+
+/* Wide controls go below the text, instead of squeezing it. */
+.side-ask-form .setting-item:not(.setting-item-heading, .side-ask-lines-setting) {
+  flex-wrap: wrap;
+}
+
+.side-ask-form .setting-item:not(.setting-item-heading, .side-ask-lines-setting) > .setting-item-info {
+  flex-basis: 240px;
+}
+
+.side-ask-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-2);
+  margin-bottom: var(--size-4-2);
+}
+
+.side-ask-row > input {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.side-ask-row > :is(select, button) {
+  flex: none;
+}
+
+.side-ask-env-row > input:last-of-type,
+.side-ask-model-row > input:first-of-type {
+  flex-grow: 2;
+}
+
+.side-ask-test-result:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-2-2) var(--size-4-3);
+  padding-bottom: var(--size-4-4);
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-test-result > :is(p, .side-ask-error-card) {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* The modal itself scrolls and has padding, which the footer must cover. */
+.side-ask-modal-footer {
+  position: sticky;
+  z-index: 1;
+  inset-block-end: calc(-1 * var(--size-4-4));
+  margin: 0 calc(-1 * var(--size-4-4)) calc(-1 * var(--size-4-4));
+  padding: var(--size-4-3) var(--size-4-4) var(--size-4-4);
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--modal-background);
+}
+
+.side-ask-modal-footer > .side-ask-field-error {
+  margin-top: 0;
+}
+
+.side-ask-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--size-4-2);
+}
+
+.side-ask-modal-actions:not(.side-ask-modal-footer > *) {
+  margin-top: var(--size-4-4);
+}
+
+/* ---------- Confirm and detect ---------- */
+
+.side-ask-confirm-label {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.side-ask-confirm-label > input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: var(--size-4-2);
+}
+
+.side-ask-detect-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.side-ask-detect-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) 0;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.side-ask-detect-item > input[type='checkbox'] {
+  flex: none;
+  margin-block-start: var(--size-2-1);
+}
+
+.side-ask-detect-item:has(> input:disabled) {
+  opacity: 0.6;
+}
+
+.side-ask-detect-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+}
+
+.side-ask-detect-name {
+  color: var(--text-normal);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- What the user has asked the system for ---------- */
+
+/* ---------- Slides and documents ---------- */
+
+.view-content.side-ask-artifacts {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.side-ask-stage {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.side-ask-page {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+}
+
+.side-ask-cover {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--background-primary);
+}
+
+/* Most pages are there sooner than anybody could read this. */
+.side-ask-cover-text {
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+  animation: side-ask-appear 200ms 300ms ease-out backwards;
+}
+
+@keyframes side-ask-appear {
+  from { opacity: 0; }
+}
+
+.side-ask-notice {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 420px;
+  margin: auto;
+  padding: var(--size-4-8) var(--size-4-6);
+  text-align: center;
+}
+
+.side-ask-notice h3 {
+  margin: 0;
+  font-size: var(--font-ui-large);
+  font-weight: var(--font-semibold);
+}
+
+.side-ask-notice p {
+  margin: var(--size-4-2) 0 0;
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.side-ask-notice progress {
+  width: 100%;
+  margin-top: var(--size-4-4);
+}
+
+.side-ask-notice-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--size-4-2);
+  margin-top: var(--size-4-4);
+}
+
+/* What a model does with the page below. The line at its lower edge grows with the work. */
+.side-ask-job {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  min-height: 38px;
+  padding: var(--size-2-2) var(--size-4-2) var(--size-2-2) var(--size-4-4);
+  border-bottom: 1px solid var(--sa-line);
+  background: var(--sa-raised);
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-job.is-running::after {
+  content: '';
+  position: absolute;
+  inset: auto auto -1px 0;
+  width: var(--sa-share, 0%);
+  height: 2px;
+  background: var(--sa-accent);
+  transition: width 300ms ease-out;
+}
+
+.side-ask-job.is-failed .side-ask-job-text > span {
+  color: var(--text-error);
+}
+
+.side-ask-job-text {
+  flex: 1;
+  min-width: 0;
+  max-height: 6.5em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.side-ask-job-text > .side-ask-job-time {
+  margin-inline-start: 8px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.side-ask-job-problems {
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: pre-line;
+}
+
+.side-ask-job-buttons {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+}
+
+.side-ask-artifacts.is-list .side-ask-stage {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: var(--size-4-4);
+}
+
+.side-ask-artifact-top {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  margin-bottom: var(--size-4-3);
+}
+
+.side-ask-ui input.side-ask-artifact-search {
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 32px;
+}
+
+.side-ask-ui button.side-ask-artifact-new {
+  height: 32px;
+  gap: var(--size-2-3);
+}
+
+.side-ask-artifact-new > span:first-child,
+.side-ask-artifact-icon,
+.side-ask-artifact-go {
+  flex: none;
+  display: inline-flex;
+  --icon-size: var(--icon-s);
+}
+
+/* The frame belongs to the list as a whole. It shrinks to its rows and scrolls inside. */
+.side-ask-artifact-list {
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--sa-line-strong);
+  border-radius: var(--radius-l);
+  background: var(--sa-raised);
+}
+
+.side-ask-artifact-list > * + * {
+  border-top: 1px solid var(--sa-line);
+}
+
+.side-ask-ui .side-ask-artifact-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--size-4-3);
+  box-sizing: border-box;
+  width: 100%;
+  height: auto;
+  min-height: 54px;
+  padding: var(--size-4-2) var(--size-4-3);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  text-align: start;
+  white-space: normal;
+}
+
+.side-ask-ui button.side-ask-artifact-row:hover {
+  background: var(--sa-hover);
+}
+
+.side-ask-ui button.side-ask-artifact-row:active {
+  background: var(--sa-press);
+}
+
+.side-ask-ui button.side-ask-artifact-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.side-ask-artifact-row.is-loading {
+  opacity: 0.4;
+}
+
+.side-ask-artifact-icon {
+  color: var(--sa-accent-text);
+}
+
+.side-ask-artifact-go {
+  color: var(--sa-muted);
+}
+
+.side-ask-artifact-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.side-ask-artifact-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-ui-medium);
+}
+
+.side-ask-artifact-detail {
+  color: var(--sa-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.side-ask-settings pre.side-ask-connect {
+  margin: var(--size-4-2) 0 0;
+  padding: var(--size-4-2) var(--size-4-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary-alt);
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* ---------- The question what to make ---------- */
+
+.modal.side-ask-make {
+  width: 460px;
+}
+
+/* Above the button that closes the modal. */
+.modal-container > .side-ask-popover {
+  z-index: calc(var(--layer-modal) + 1);
+}
+
+.side-ask-segments {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-m);
+  background: var(--sa-raised);
+}
+
+.side-ask-ui button.side-ask-segment {
+  flex: 1;
+  height: 30px;
+  gap: var(--size-2-3);
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--sa-muted);
+}
+
+.side-ask-ui button.side-ask-segment:hover {
+  color: var(--text-normal);
+}
+
+.side-ask-ui button.side-ask-segment.is-active {
+  border-color: var(--sa-line-strong);
+  background: var(--sa-press);
+  color: var(--text-normal);
+}
+
+.side-ask-segment-icon {
+  display: inline-flex;
+  --icon-size: var(--icon-s);
+}
+
+.side-ask-make-field {
+  display: block;
+  margin-top: var(--size-4-4);
+}
+
+.side-ask-make-label {
+  color: var(--sa-muted);
+  font-size: var(--font-ui-small);
+}
+
+.side-ask-ui .side-ask-make-field > textarea.side-ask-input {
+  margin-top: var(--size-2-2);
+  padding: var(--size-4-2) var(--size-4-3);
+  border: 1px solid var(--sa-line-strong);
+  border-radius: var(--radius-m);
+  background: var(--sa-raised);
+  font-size: var(--font-ui-medium);
+}
+
+.side-ask-ui .side-ask-make-field > textarea.side-ask-input:focus {
+  border-color: var(--sa-accent);
+}
+
+.side-ask-make-source {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-3);
+  margin-top: var(--size-4-3);
+  font-size: var(--font-ui-small);
+  overflow-wrap: anywhere;
+}
+
+.side-ask-make-source strong {
+  font-weight: var(--font-semibold);
+}
+
+.side-ask-make-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  margin-top: var(--size-4-3);
+}
+
+.side-ask-make-row .side-ask-make-label {
+  margin-inline-end: auto;
+}
+
+.side-ask-make-row .side-ask-effort-label {
+  display: inline;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .side-ask-ui,
+  .side-ask-popover,
+  .side-ask-threads {
+    --sa-glass: var(--sa-solid);
+    --sa-blur: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .side-ask-ui,
+  .theme-dark .side-ask-ui .side-ask-glass,
+  .theme-dark .side-ask-ui.side-ask-popover,
+  .side-ask-popover,
+  .side-ask-threads {
+    --sa-muted: var(--text-normal);
+    --sa-line: color-mix(in srgb, var(--text-normal) 45%, transparent);
+    --sa-line-strong: color-mix(in srgb, var(--text-normal) 60%, transparent);
+    --sa-glass: var(--sa-solid);
+    --sa-blur: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-ask-ui {
+    --sa-quick: 0s;
+  }
+
+  .side-ask-highlight,
+  .side-ask-cover-text,
+  .side-ask-live-dot,
+  .side-ask-news.is-answering,
+  .side-ask-ui button.side-ask-icon.is-live::after,
+  .side-ask-ui button.is-loading svg {
+    animation: none;
+  }
+
+  .side-ask-ui button.is-loading {
+    opacity: 0.5;
+  }
+
+  .side-ask-job.is-running::after {
+    transition: none;
+  }
+}
+
+/* The page that makes a file of an artifact. It needs a size to draw in, and is never seen or clicked. */
+.side-ask-export {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: -1;
+  width: 1280px;
+  height: 800px;
+  opacity: 0;
+  pointer-events: none;
+}
